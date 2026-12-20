@@ -19,6 +19,7 @@
 4. **原子持久化與沙盒防護**：`asset_manifest.json` 必經 `ManifestRepository.save_atomic()`；前端檔案存取必經 `StaticAssetSandbox`（`is_relative_to` ＋ 副檔名白名單）。
 5. **外部資產唯讀與測試隔離**：嚴禁修改 `E:/blender_plugin/lowpoly_remesher/` 或在自動化測試寫入正式遊戲專案（`D:/game_center/wc4`）；測試工作區一律使用 `tmp_path`。
 6. **禁止虛假驗證與謊報通過**：嚴禁以 Mock 冒充 Blender／UniRig／Godot／瀏覽器實機測試；缺少本機環境時須誠實標記 `BLOCKED` 或 `NOT_RUN`。
+7. **外部主程式自動更新零侵入（永久禁令）**：整合外部主程式（如 Pinokio Wan2GP）時，嚴禁修改任何受其 Git 追蹤或會影響自動更新的檔案與核心依賴，僅能透過官方外掛目錄／忽略區與零侵入介面掛載。
 
 ## 常用驗證指令
 
