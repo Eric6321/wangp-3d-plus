@@ -4,6 +4,7 @@ from __future__ import annotations
 from .configs import (
     BlenderRuntimeConfig,
     CategoryPresetConfig,
+    DeepyAssetPlan,
     ExecutionConfig,
     GodotRuntimeConfig,
     PathsConfig,
@@ -52,6 +53,7 @@ __all__ = [
     "BlenderRuntimeConfig",
     "GodotRuntimeConfig",
     "RuntimeEnvConfig",
+    "DeepyAssetPlan",
     "Stage1Config",
     "Stage2Config",
     "Stage3Config",

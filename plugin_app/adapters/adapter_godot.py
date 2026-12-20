@@ -18,6 +18,7 @@ from plugin_app.core_schemas import (
 )
 
 from .base import IGodotAdapter, ISubprocessRunner, LogCallback
+from .native_env import build_native_env_overrides
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 _ERROR_RE = re.compile(r"(?:^|\s)(?:ERROR:|SCRIPT ERROR:|FAIL\b|Failed to import)", re.IGNORECASE)
@@ -170,6 +171,7 @@ class GodotAdapter(IGodotAdapter):
             "--import",
             "--quit",
         ]
+        native_env = build_native_env_overrides()
         pass1_res = self._runner.run(
             cmd=pass1_cmd,
             cwd=sandbox_dir,
@@ -177,6 +179,7 @@ class GodotAdapter(IGodotAdapter):
             timeout_sec=float(self._env_cfg.execution.stage4b_timeout_sec),
             cancel_event=cancel_event,
             on_log=on_log,
+            env_overrides=native_env,
         )
 
         if pass1_res.status == "timeout":
@@ -251,6 +254,7 @@ class GodotAdapter(IGodotAdapter):
             timeout_sec=float(self._env_cfg.execution.stage4b_timeout_sec),
             cancel_event=cancel_event,
             on_log=on_log,
+            env_overrides=native_env,
         )
         total_duration = round(pass1_res.duration_sec + pass2_res.duration_sec, 4)
 

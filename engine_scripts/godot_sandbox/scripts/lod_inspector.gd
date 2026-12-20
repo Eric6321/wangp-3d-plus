@@ -91,9 +91,18 @@ func _compute_world_aabb(meshes: Array[MeshInstance3D]) -> AABB:
 	var combined := AABB()
 	for mi in meshes:
 		var local_aabb := mi.get_aabb()
-		if local_aabb.size == Vector3.ZERO:
+		if local_aabb.size == Vector3.ZERO or not local_aabb.size.is_finite():
 			continue
-		var world_aabb := mi.global_transform * local_aabb
+		# Transform all 8 corners explicitly so skinned/rotated meshes under Skeleton3D get accurate world bounds
+		var min_pt := Vector3(INF, INF, INF)
+		var max_pt := Vector3(-INF, -INF, -INF)
+		for idx in range(8):
+			var corner := mi.global_transform * local_aabb.get_endpoint(idx)
+			min_pt = min_pt.min(corner)
+			max_pt = max_pt.max(corner)
+		var world_aabb := AABB(min_pt, max_pt - min_pt)
+		if world_aabb.size.length() < 1e-4:
+			continue
 		if not has_aabb:
 			combined = world_aabb
 			has_aabb = true

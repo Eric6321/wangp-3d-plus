@@ -19,6 +19,8 @@ from plugin_app.core_schemas import (
     JobStatus,
     ManifestRepository,
     PipelineStage,
+    RigReport,
+    RiggerEngine,
     RuntimeEnvConfig,
     Stage1Config,
     Stage2Config,
@@ -267,12 +269,15 @@ class PipelineOrchestrator:
                 return self._run_stage4b(manifest, ws_dir, cancel_event, on_log)
             raise ValueError(f"未知階段: {stage}")
         except Exception as exc:
+            msg = str(exc) or exc.__class__.__name__
+            if on_log is not None:
+                on_log(f"[{stage.value}][ERROR] {msg}")
             self._record_failure(
                 manifest=manifest,
                 ws_dir=ws_dir,
                 stage=stage,
                 error_code="E9002_USER_CANCELLED" if cancel_event.is_set() else "E9000_UNHANDLED_EXCEPTION",
-                message=str(exc) or exc.__class__.__name__,
+                message=msg,
                 log_path=None,
             )
             return False
@@ -307,7 +312,12 @@ class PipelineOrchestrator:
         self.repo.save_atomic(manifest)
 
         if manifest.stage1_config.mode == "wangp_generate":
-            with self.gpu_lock.hold(manifest.asset_id, PipelineStage.STAGE1_GENERATE):
+            # Stage 1 runs inside Wan2GP's own queue: hold local lock only, never grab external VRAM hook
+            with self.gpu_lock.hold(
+                manifest.asset_id,
+                PipelineStage.STAGE1_GENERATE,
+                release_external_vram=False,
+            ):
                 res = self.wangp_adapter.acquire_raw_model(
                     ws_dir, manifest.slug, manifest.stage1_config, cancel_event, on_log
                 )
@@ -315,6 +325,10 @@ class PipelineOrchestrator:
             res = self.wangp_adapter.acquire_raw_model(
                 ws_dir, manifest.slug, manifest.stage1_config, cancel_event, on_log
             )
+
+        concept_png = ws_dir / "01_raw" / f"{manifest.slug}_concept.png"
+        if concept_png.is_file():
+            manifest.artifacts.concept_image_png = self._to_rel_posix(ws_dir, concept_png)
 
         if res.data is not None:
             raw_path, metrics = res.data
@@ -378,6 +392,24 @@ class PipelineOrchestrator:
         baked_glb = ws_dir / manifest.artifacts.lowpoly_baked_glb
         out_dir = ws_dir / "03_rigged"
 
+        rig_engine = manifest.stage3_config.engine
+        if rig_engine == RiggerEngine.MANUAL_BLENDER:
+            self._record_failure(
+                manifest, ws_dir, PipelineStage.STAGE3_RIG,
+                "E3004_MANUAL_RIG_REQUIRED",
+                "Stage 3 引擎設定為 manual_blender，請按「在 Blender 精修」完成綁定匯出後再點「同步精修檔」",
+                None,
+            )
+            return False
+        if rig_engine in {RiggerEngine.AUTO_RIG_PRO, RiggerEngine.SKINTOKENS}:
+            self._record_failure(
+                manifest, ws_dir, PipelineStage.STAGE3_RIG,
+                "E3005_ENGINE_NOT_SUPPORTED",
+                f"綁定引擎 '{rig_engine.value}' 尚未提供自動化 Adapter，請改選 unirig 或使用「在 Blender 精修」手動綁定",
+                None,
+            )
+            return False
+
         with self.gpu_lock.hold(manifest.asset_id, PipelineStage.STAGE3_RIG):
             rig_res = self.rigger_adapter.predict_rig_and_skin(
                 baked_glb, out_dir, manifest.slug, manifest.stage3_config, cancel_event, on_log
@@ -392,6 +424,22 @@ class PipelineOrchestrator:
                 "E3001_UNIRIG_FAILED", "Stage 3a UniRig 骨架推論失敗",
             )
 
+        if not manifest.stage3_config.auto_normalize_blender:
+            warn_msg = "auto_normalize_blender=False：已跳過 Stage 3b Blender 標準化與 Gate 2 驗收"
+            if on_log is not None:
+                on_log(f"[Stage3][WARN] {warn_msg}")
+            manifest.reports.gate2_rig = RigReport(
+                engine_used=rig_engine.value,
+                seed_used=manifest.stage3_config.seed,
+                bone_count=0,
+                root_bone_names=[],
+                unskinned_vertex_ratio=0.0,
+                textures_preserved=manifest.stage3_config.preserve_textures,
+                gate_passed=True,
+                warnings=[warn_msg],
+            )
+            return self._mark_stage_done(manifest, JobStatus.RIGGED)
+
         output_glb = out_dir / f"{manifest.slug}_rigged.glb"
         report_json = out_dir / "rig_report.json"
         norm_res = self.blender_adapter.normalize_rigged_asset(
@@ -399,10 +447,11 @@ class PipelineOrchestrator:
             baked_glb=baked_glb,
             output_glb=output_glb,
             report_json=report_json,
-            engine_used=manifest.stage3_config.engine.value,
+            engine_used=rig_engine.value,
             seed_used=manifest.stage3_config.seed,
             cancel_event=cancel_event,
             on_log=on_log,
+            preserve_textures=manifest.stage3_config.preserve_textures,
         )
         if norm_res.data is not None:
             manifest.reports.gate2_rig = norm_res.data
@@ -482,7 +531,13 @@ class PipelineOrchestrator:
         message: str,
         log_path: Optional[Path],
     ) -> AssetManifest:
-        log_rel = self._to_rel_posix(ws_dir, log_path) if log_path is not None else None
+        if log_path is None:
+            fallback_log = ws_dir / "logs" / f"{stage.value}.log"
+            fallback_log.parent.mkdir(parents=True, exist_ok=True)
+            with open(fallback_log, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(f"[{error_code}] {message}\n")
+            log_path = fallback_log
+        log_rel = self._to_rel_posix(ws_dir, log_path)
         manifest.last_error = ErrorRecord(
             stage=stage,
             error_code=error_code,

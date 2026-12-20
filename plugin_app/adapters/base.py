@@ -96,6 +96,7 @@ class IBlenderAdapter(ABC):
         seed_used: int,
         cancel_event: threading.Event,
         on_log: Optional[LogCallback] = None,
+        preserve_textures: bool = True,
     ) -> AdapterResult[RigReport]:
         """純 CPU 無頭標準化 UniRig 輸出，回補貼圖並執行 Gate 2 驗收。"""
 

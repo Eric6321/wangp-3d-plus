@@ -11,6 +11,7 @@ import time
 from typing import Literal, Mapping, Optional, Sequence
 
 from plugin_app.adapters.base import LogCallback
+from plugin_app.adapters.native_env import apply_env_overrides
 
 
 @dataclass(frozen=True)
@@ -66,9 +67,7 @@ class SubprocessRunner:
         log_path = Path(log_file)
         log_path.parent.mkdir(parents=True, exist_ok=True)
 
-        env = os.environ.copy()
-        if env_overrides:
-            env.update(env_overrides)
+        env = apply_env_overrides(os.environ, env_overrides)
 
         popen_kwargs: dict[str, object] = {
             "cwd": str(cwd),

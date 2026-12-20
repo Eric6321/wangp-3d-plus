@@ -223,3 +223,65 @@ class TestOrchestratorNegativeCases:
         with pytest.raises(InvalidStateTransitionError):
             h.orchestrator.publish_asset(manifest.asset_id)
         assert h.godot.publish_calls == 0
+
+    def test_stage1_wangp_generate_skips_external_vram_hook_while_stage2_to_4b_pair_hooks(
+        self,
+        orchestrator_harness: OrchestratorHarness,
+    ) -> None:
+        h = orchestrator_harness
+        hook_events: list[tuple[str, str]] = []
+        h.gpu_lock._vram_release_hook = lambda: hook_events.append(
+            ("release", h.gpu_lock.current_holder()[1].value if h.gpu_lock.current_holder() else "")
+        )
+        h.gpu_lock._vram_restore_hook = lambda: hook_events.append(
+            ("restore", h.gpu_lock.current_holder()[1].value if h.gpu_lock.current_holder() else "")
+        )
+
+        manifest = h.orchestrator.create_job(
+            name="Hook Pair Check",
+            category=AssetCategory.HERO,
+            s1=Stage1Config(mode="wangp_generate", prompt="armored knight"),
+            s3=Stage3Config(enabled=True),
+        )
+        final_m = h.orchestrator.run_from_stage(manifest.asset_id, PipelineStage.STAGE1_GENERATE)
+        assert final_m.status == JobStatus.VERIFIED
+        # Stage 1 must NOT trigger external VRAM release/restore hooks; Stages 2, 3a, 4B MUST
+        assert hook_events == [
+            ("release", "stage2_optimize"),
+            ("restore", "stage2_optimize"),
+            ("release", "stage3_rig"),
+            ("restore", "stage3_rig"),
+            ("release", "stage4b_godot_lod"),
+            ("restore", "stage4b_godot_lod"),
+        ]
+
+    def test_unhandled_hook_exception_transitions_to_failed_with_log_never_stuck(
+        self,
+        orchestrator_harness: OrchestratorHarness,
+    ) -> None:
+        h = orchestrator_harness
+        logs: list[str] = []
+
+        def broken_release_hook() -> None:
+            raise RuntimeError("simulated host process_locks failure")
+
+        h.gpu_lock._vram_release_hook = broken_release_hook
+        manifest = h.orchestrator.create_job(
+            name="Crash Guard",
+            category=AssetCategory.PROP,
+            s1=Stage1Config(mode="wangp_generate", prompt="crate"),
+            s3=Stage3Config(enabled=False),
+        )
+        res = h.orchestrator.run_from_stage(
+            manifest.asset_id,
+            PipelineStage.STAGE1_GENERATE,
+            on_log=logs.append,
+        )
+        assert res.status == JobStatus.FAILED
+        assert res.last_valid_status == JobStatus.GENERATED
+        assert res.last_error is not None
+        assert "simulated host process_locks failure" in res.last_error.message
+        assert res.last_error.log_rel_path is not None
+        assert (h.repo.workspace_dir(manifest.asset_id) / res.last_error.log_rel_path).is_file()
+        assert any("simulated host process_locks failure" in line for line in logs)
+        assert h.gpu_lock.current_holder() is None

@@ -81,3 +81,55 @@ class TestGpuMutexManager:
         assert mutex.acquire("job_next", PipelineStage.STAGE4B_GODOT_LOD, timeout=0.2) is True
         mutex.release()
         assert slept == [1.25, 1.25]
+
+    def test_paired_vram_release_and_restore_hooks_even_on_exception(self) -> None:
+        events: list[str] = []
+        mutex = GpuMutexManager(
+            cooldown_sec=0.0,
+            vram_release_hook=lambda: events.append("release"),
+            vram_restore_hook=lambda: events.append("restore"),
+        )
+        with mutex.hold("job_ok", PipelineStage.STAGE2_OPTIMIZE):
+            events.append("work")
+        assert events == ["release", "work", "restore"]
+
+        events.clear()
+        with pytest.raises(RuntimeError, match="boom"):
+            with mutex.hold("job_fail", PipelineStage.STAGE2_OPTIMIZE):
+                events.append("work_fail")
+                raise RuntimeError("boom")
+        assert events == ["release", "work_fail", "restore"]
+        assert mutex.current_holder() is None
+
+        # Restore hook error must not leave lock deadlocked
+        def bad_restore() -> None:
+            raise RuntimeError("restore boom")
+
+        mutex2 = GpuMutexManager(
+            cooldown_sec=0.0,
+            vram_release_hook=lambda: None,
+            vram_restore_hook=bad_restore,
+        )
+        with pytest.raises(RuntimeError, match="restore boom"):
+            with mutex2.hold("job_r", PipelineStage.STAGE2_OPTIMIZE):
+                pass
+        assert mutex2.current_holder() is None
+        assert mutex2.acquire("job_after", PipelineStage.STAGE2_OPTIMIZE, timeout=0.2) is True
+        mutex2._vram_restore_hook = None
+        mutex2.release()
+
+    def test_release_external_vram_false_skips_host_hooks(self) -> None:
+        events: list[str] = []
+        mutex = GpuMutexManager(
+            cooldown_sec=0.0,
+            vram_release_hook=lambda: events.append("release"),
+            vram_restore_hook=lambda: events.append("restore"),
+        )
+        with mutex.hold("job_s1", PipelineStage.STAGE1_GENERATE, release_external_vram=False):
+            assert mutex.current_holder() == ("job_s1", PipelineStage.STAGE1_GENERATE)
+        assert events == []
+        assert mutex.current_holder() is None
+
+        with mutex.hold("job_s2", PipelineStage.STAGE2_OPTIMIZE, release_external_vram=True):
+            assert events == ["release"]
+        assert events == ["release", "restore"]

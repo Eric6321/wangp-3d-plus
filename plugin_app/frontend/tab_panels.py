@@ -57,7 +57,37 @@ def build_left_controls(default_publish_target: str) -> dict[str, Any]:
             label="外部高模 .glb 路徑",
             placeholder="例如：E:/blender_plugin/lowpoly_remesher/assets_raw/...",
         )
-        c["s1_prompt"] = gr.Textbox(label="WanGP Prompt（生成模式）", placeholder="選填")
+        with gr.Row():
+            c["s1_prompt"] = gr.Textbox(
+                label="自然語言描述 / WanGP Prompt",
+                placeholder="例如：一台白色 Honda Civic EK9 賽車 或 中世紀吸血鬼騎士",
+                scale=3,
+            )
+            c["btn_deepy_plan"] = gr.Button("Deepy 智慧解析", variant="secondary", scale=1)
+        c["s1_model"] = gr.Dropdown(
+            label="WanGP 3D 生成模型",
+            choices=["hunyuan3d_21_shape", "trellis2_shape", "pixal3d", "qwen35_glb_coder"],
+            value="hunyuan3d_21_shape",
+        )
+        with gr.Row():
+            c["s1_use_deepy"] = gr.Checkbox(label="啟用 Deepy 智慧規劃", value=True)
+            c["s1_auto_concept_t2i"] = gr.Checkbox(label="缺圖自動生白底概念圖 (8-step)", value=True)
+            c["s1_enable_pbr_paint"] = gr.Checkbox(label="圖生 3D 自動 PBR 上色", value=True)
+        c["s1_concept_prompt"] = gr.Textbox(
+            label="2D 白底概念圖 Prompt（由 Deepy 自動產生，可微調）",
+            lines=2,
+            placeholder="留空時於執行階段由 Deepy 自動補齊",
+        )
+        with gr.Row():
+            c["s1_ref_image"] = gr.Image(
+                label="手動參考圖（選填；留空將自動生概念圖）",
+                type="filepath",
+            )
+            c["s1_concept_preview"] = gr.Image(
+                label="自動生成的白底概念圖預覽",
+                interactive=False,
+                height=180,
+            )
         c["s1_seed"] = gr.Number(label="Stage 1 Seed", value=-1, precision=0)
 
     with gr.Accordion("Stage 2：Blender 4.2.1 重拓撲與烘焙", open=False):

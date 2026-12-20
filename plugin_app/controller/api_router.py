@@ -14,6 +14,7 @@ from plugin_app.core_schemas import (
     AssetCategory,
     AssetManifest,
     AssetSummary,
+    DeepyAssetPlan,
     PipelineStage,
     Stage1Config,
     Stage2Config,
@@ -66,6 +67,11 @@ class PublishJobRequest(BaseModel):
     relative_subdir: str = "assets/generated"
 
 
+class PlanPromptRequest(BaseModel):
+    prompt: str
+    seed: int = 42
+
+
 def create_studio_router(
     controller: StudioController,
     static_dir: Path,
@@ -73,6 +79,10 @@ def create_studio_router(
     """建立掛載於 /studio 的 FastAPI APIRouter。"""
     router = APIRouter(prefix="/studio", tags=["wangp-3d-studio"])
     static_root = Path(static_dir).resolve()
+
+    @router.post("/plan-prompt", response_model=DeepyAssetPlan)
+    def plan_prompt(req: PlanPromptRequest) -> DeepyAssetPlan:
+        return controller.plan_prompt_with_deepy(req.prompt, seed=req.seed)
 
     @router.post("/jobs", response_model=AssetManifest)
     def create_job(req: CreateJobRequest) -> AssetManifest:

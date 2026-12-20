@@ -7,6 +7,7 @@ from typing import Callable, Optional
 
 from plugin_app.adapters import (
     BlenderAdapter,
+    DeepyPromptPlanner,
     GodotAdapter,
     UniRigAdapter,
     WanGPAdapter,
@@ -17,6 +18,9 @@ from plugin_app.core_schemas import (
     AssetManifest,
     AssetSummary,
     CategoryPresetConfig,
+    DeepyAssetPlan,
+    ErrorRecord,
+    JobStatus,
     ManifestRepository,
     PipelineStage,
     PresetLoader,
@@ -48,6 +52,7 @@ class StudioController:
         orchestrator: PipelineOrchestrator,
         log_bus: Optional[SseLogBus] = None,
         sandbox: Optional[StaticAssetSandbox] = None,
+        planner: Optional[DeepyPromptPlanner] = None,
     ) -> None:
         self.repo = repo
         self.env_cfg = env_cfg
@@ -55,6 +60,7 @@ class StudioController:
         self.orchestrator = orchestrator
         self.log_bus = log_bus or SseLogBus()
         self.sandbox = sandbox or StaticAssetSandbox(env_cfg.paths.workspaces_root)
+        self.planner = planner or DeepyPromptPlanner()
         self._run_lock = threading.Lock()
         self._running_jobs: dict[str, threading.Thread] = {}
 
@@ -64,7 +70,9 @@ class StudioController:
         runtime_env_path: Path,
         presets_path: Path,
         vram_release_hook: Optional[Callable[[], None]] = None,
+        vram_restore_hook: Optional[Callable[[], None]] = None,
         generate_fn: Optional[GenerateHook] = None,
+        planner: Optional[DeepyPromptPlanner] = None,
     ) -> StudioController:
         """從 YAML 設定檔組裝完整產品級 StudioController 實例。"""
         env_cfg = PresetLoader.load_runtime_env(Path(runtime_env_path))
@@ -73,6 +81,7 @@ class StudioController:
         gpu_lock = GpuMutexManager(
             cooldown_sec=env_cfg.execution.gpu_cooldown_sec,
             vram_release_hook=vram_release_hook,
+            vram_restore_hook=vram_restore_hook,
         )
         runner = SubprocessRunner()
         orchestrator = PipelineOrchestrator(
@@ -80,7 +89,11 @@ class StudioController:
             env_cfg=env_cfg,
             gpu_lock=gpu_lock,
             wangp_adapter=WanGPAdapter(generate_fn=generate_fn),
-            blender_adapter=BlenderAdapter(env_cfg=env_cfg, runner=runner),
+            blender_adapter=BlenderAdapter(
+                env_cfg=env_cfg,
+                runner=runner,
+                remesh_fallback_order=presets_cfg.remesh_fallback_order,
+            ),
             rigger_adapter=UniRigAdapter(env_cfg=env_cfg, runner=runner),
             godot_adapter=GodotAdapter(env_cfg=env_cfg, runner=runner),
         )
@@ -89,7 +102,12 @@ class StudioController:
             env_cfg=env_cfg,
             presets_cfg=presets_cfg,
             orchestrator=orchestrator,
+            planner=planner,
         )
+
+    def plan_prompt_with_deepy(self, prompt: str, seed: int = 42) -> DeepyAssetPlan:
+        """透過無狀態 DeepyPromptPlanner 將自然語言轉換為結構化 3D 資產計畫（自動降級保護）。"""
+        return self.planner.plan(prompt, seed=seed)
 
     def list_presets(self) -> PresetsFileConfig:
         return self.presets_cfg
@@ -124,6 +142,28 @@ class StudioController:
     def get_job(self, asset_id: str) -> AssetManifest:
         return self.repo.load(asset_id)
 
+    def update_job_configs(
+        self,
+        asset_id: str,
+        *,
+        stage1_config: Optional[Stage1Config] = None,
+        stage2_config: Optional[Stage2Config] = None,
+        stage3_config: Optional[Stage3Config] = None,
+        stage4b_config: Optional[Stage4BConfig] = None,
+    ) -> AssetManifest:
+        """更新既有任務的各階段參數並原子持久化至 asset_manifest.json（供斷點續跑前寫回）。"""
+        manifest = self.repo.load(asset_id)
+        if stage1_config is not None:
+            manifest.stage1_config = stage1_config
+        if stage2_config is not None:
+            manifest.stage2_config = stage2_config
+        if stage3_config is not None:
+            manifest.stage3_config = stage3_config
+        if stage4b_config is not None:
+            manifest.stage4b_config = stage4b_config
+        self.repo.save_atomic(manifest)
+        return manifest
+
     def is_job_running(self, asset_id: str) -> bool:
         with self._run_lock:
             thread = self._running_jobs.get(asset_id)
@@ -153,11 +193,34 @@ class StudioController:
                         stop_after=stop_after,
                         on_log=lambda line: self.log_bus.publish_log(asset_id, line),
                     )
+                    if final_m.last_error is not None:
+                        self.log_bus.publish_log(
+                            asset_id,
+                            f"[{final_m.last_error.error_code}] {final_m.last_error.message}",
+                        )
                     detail = final_m.last_error.error_code if final_m.last_error else None
                     self.log_bus.publish_status(asset_id, final_m.status.value, detail)
                 except Exception as exc:
-                    self.log_bus.publish_log(asset_id, f"[Controller Error] {exc}")
-                    self.log_bus.publish_status(asset_id, "FAILED", str(exc))
+                    err_msg = str(exc) or exc.__class__.__name__
+                    self.log_bus.publish_log(asset_id, f"[Controller Error] {err_msg}")
+                    try:
+                        m = self.repo.load(asset_id)
+                        if m.status in {
+                            JobStatus.GENERATING,
+                            JobStatus.OPTIMIZING,
+                            JobStatus.RIGGING,
+                            JobStatus.VERIFYING_LOD,
+                        }:
+                            m.status = JobStatus.FAILED
+                            m.last_error = ErrorRecord(
+                                stage=start_stage,
+                                error_code="E9000_UNHANDLED_EXCEPTION",
+                                message=err_msg,
+                            )
+                            self.repo.save_atomic(m)
+                    except Exception:
+                        pass
+                    self.log_bus.publish_status(asset_id, "FAILED", err_msg)
                 finally:
                     with self._run_lock:
                         self._running_jobs.pop(asset_id, None)
@@ -180,8 +243,15 @@ class StudioController:
     def open_manual_edit(self, asset_id: str) -> dict[str, object]:
         pid = self.orchestrator.open_manual_edit(asset_id)
         manifest = self.repo.load(asset_id)
+        export_target = (self.repo.workspace_dir(asset_id) / "03_rigged" / f"{manifest.slug}_rigged.glb").as_posix()
+        self.log_bus.publish_log(asset_id, f"[ManualEdit] Blender GUI PID={pid} | export target: {export_target}")
         self.log_bus.publish_status(asset_id, manifest.status.value, f"blender_pid={pid}")
-        return {"asset_id": asset_id, "pid": pid, "status": manifest.status.value}
+        return {
+            "asset_id": asset_id,
+            "pid": pid,
+            "status": manifest.status.value,
+            "export_target": export_target,
+        }
 
     def sync_manual_edit(self, asset_id: str) -> AssetManifest:
         manifest = self.orchestrator.sync_manual_edit(

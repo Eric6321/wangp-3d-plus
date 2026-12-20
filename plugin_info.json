@@ -1,9 +1,17 @@
 {
   "name": "WanGP 3D Asset Studio",
   "id": "wangp-3d-plus",
+  "author": "Eric6321",
   "version": "1.0.0",
+  "date": "2026-12-20",
+  "wan2gp_version": "",
   "entry_point": "plugin.py",
   "plugin_class": "WanGP3DStudioPlugin",
-  "description": "End-to-end 3D asset generation, Blender 4.2.1 OPTIX retopology/baking, UniRig rigging, Godot 4.7.2 LOD verification, and Three.js inspection tab for Wan2GP.",
-  "requires_gradio": true
+  "description": "End-to-end 3D asset pipeline: import/generate, Blender 4.2.1 OPTIX retopo & PBR bake, UniRig rigging, Godot 4.7.2 LOD verification, and Three.js viewer.",
+  "requires_gradio": true,
+  "info_card": {
+    "tagline": "3D Asset Retopo, Bake, Rig & Godot 4 LOD Studio",
+    "description": "Automates high-poly GLB to game-ready asset delivery with Blender 4.2.1 OPTIX, UniRig, Godot 4.7.2 Forward+ LOD verification, and an embedded Three.js inspector.",
+    "details": "Zero-Intrusion Plugin · Blender 4.2.1 + Godot 4.7.2"
+  }
 }

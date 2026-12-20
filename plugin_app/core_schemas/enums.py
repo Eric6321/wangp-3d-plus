@@ -43,3 +43,5 @@ class RemeshEngine(str, Enum):
 class RiggerEngine(str, Enum):
     UNIRIG = "unirig"
     SKINTOKENS = "skintokens"  # 預留未來擴充
+    MANUAL_BLENDER = "manual_blender"
+    AUTO_RIG_PRO = "auto_rig_pro"

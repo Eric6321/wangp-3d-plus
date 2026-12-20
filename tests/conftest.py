@@ -95,6 +95,7 @@ class MockBlenderAdapter(IBlenderAdapter):
     normalize_gpu_held: list[bool] = field(default_factory=list)
     gui_gpu_held: list[bool] = field(default_factory=list)
     manual_verify_gpu_held: list[bool] = field(default_factory=list)
+    last_preserve_textures: Optional[bool] = None
     block_stage2_until_cancel: Optional[threading.Event] = None
 
     def run_retopo_and_bake(
@@ -154,8 +155,10 @@ class MockBlenderAdapter(IBlenderAdapter):
         seed_used: int,
         cancel_event: threading.Event,
         on_log: Optional[LogCallback] = None,
+        preserve_textures: bool = True,
     ) -> AdapterResult[RigReport]:
         self.normalize_calls += 1
+        self.last_preserve_textures = preserve_textures
         self.normalize_gpu_held.append(self.gpu_lock.current_holder() is not None)
         output_glb.parent.mkdir(parents=True, exist_ok=True)
         output_glb.write_bytes(b"glTF-rigged")

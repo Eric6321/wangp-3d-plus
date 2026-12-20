@@ -15,6 +15,7 @@ from .reports import GodotLodReport, RawMeshMetrics, RigReport, Stage2MetricsRep
 class ArtifactPaths(BaseModel):
     """所有路徑皆儲存相對於 workspaces/{asset_id}/ 的 POSIX 相對路徑。"""
 
+    concept_image_png: Optional[str] = None
     raw_highpoly_glb: Optional[str] = None
     lowpoly_baked_glb: Optional[str] = None
     work_blend: Optional[str] = None

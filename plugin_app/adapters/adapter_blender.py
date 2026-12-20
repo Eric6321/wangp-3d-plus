@@ -6,10 +6,11 @@ import os
 from pathlib import Path
 import subprocess
 import threading
-from typing import Optional
+from typing import Optional, Sequence
 
 from plugin_app.core_schemas import (
     AdapterResult,
+    RemeshEngine,
     RigReport,
     RuntimeEnvConfig,
     Stage2Config,
@@ -17,6 +18,7 @@ from plugin_app.core_schemas import (
 )
 
 from .base import IBlenderAdapter, ISubprocessRunner, LogCallback
+from .native_env import apply_env_overrides, build_native_env_overrides
 
 
 class BlenderAdapter(IBlenderAdapter):
@@ -26,9 +28,13 @@ class BlenderAdapter(IBlenderAdapter):
         self,
         env_cfg: RuntimeEnvConfig,
         runner: ISubprocessRunner,
+        remesh_fallback_order: Optional[Sequence[RemeshEngine]] = None,
     ) -> None:
         self._env_cfg = env_cfg
         self._runner = runner
+        self._remesh_fallback_order: list[str] = [
+            e.value for e in (remesh_fallback_order or (RemeshEngine.REQUAD, RemeshEngine.AUTOREMESHER, RemeshEngine.QUADRIFLOW))
+        ]
 
     def _build_headless_cmd(self, script_path: Path, extra_args: list[str]) -> list[str]:
         cmd = [str(self._env_cfg.paths.blender_exe)]
@@ -63,6 +69,7 @@ class BlenderAdapter(IBlenderAdapter):
             "work_blend": str(work_blend),
             "report_json": str(report_json),
             "budget_max_triangles": config.budget_max_triangles,
+            "remesh_fallback_order": list(self._remesh_fallback_order),
             "stage2_config": config.model_dump(mode="json"),
         }
         job_json.write_text(
@@ -80,6 +87,7 @@ class BlenderAdapter(IBlenderAdapter):
             timeout_sec=float(self._env_cfg.execution.stage2_timeout_sec),
             cancel_event=cancel_event,
             on_log=on_log,
+            env_overrides=build_native_env_overrides(),
         )
 
         if run_res.status == "timeout":
@@ -191,6 +199,7 @@ class BlenderAdapter(IBlenderAdapter):
             timeout_sec=float(self._env_cfg.execution.stage3_timeout_sec),
             cancel_event=cancel_event,
             on_log=on_log,
+            env_overrides=build_native_env_overrides(),
         )
 
         if run_res.status == "timeout":
@@ -270,6 +279,7 @@ class BlenderAdapter(IBlenderAdapter):
         seed_used: int,
         cancel_event: threading.Event,
         on_log: Optional[LogCallback] = None,
+        preserve_textures: bool = True,
     ) -> AdapterResult[RigReport]:
         out_dir = Path(output_glb).parent
         job_json = out_dir / "stage3b_normalize_job.json"
@@ -281,7 +291,7 @@ class BlenderAdapter(IBlenderAdapter):
             "report_json": str(Path(report_json)),
             "engine_used": engine_used,
             "seed_used": seed_used,
-            "preserve_textures": True,
+            "preserve_textures": bool(preserve_textures),
         }
         return self._run_gate2_script(
             script_name="normalize_rig_for_godot.py",
@@ -333,7 +343,10 @@ class BlenderAdapter(IBlenderAdapter):
         if helper_script.is_file():
             cmd.extend(["--python", str(helper_script), "--", "--export-target", str(target_export_glb)])
 
-        popen_kwargs: dict[str, object] = {"cwd": str(Path(work_blend).parent)}
+        popen_kwargs: dict[str, object] = {
+            "cwd": str(Path(work_blend).parent),
+            "env": apply_env_overrides(os.environ, build_native_env_overrides()),
+        }
         if os.name == "nt":
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]

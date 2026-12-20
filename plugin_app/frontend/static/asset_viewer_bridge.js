@@ -6,6 +6,22 @@ import { ViewerStateStore } from "./viewer_state.js";
 
 const store = new ViewerStateStore();
 
+function resolveApiBase() {
+  const params = new URLSearchParams(window.location.search);
+  const explicit = params.get("api_base");
+  if (explicit !== null) {
+    return explicit.replace(/\/+$/, "");
+  }
+  const marker = "/studio/static/";
+  const idx = window.location.pathname.indexOf(marker);
+  if (idx > 0) {
+    return window.location.pathname.slice(0, idx).replace(/\/+$/, "");
+  }
+  return "";
+}
+
+const API_BASE = resolveApiBase();
+
 const dom = {
   canvasHost: document.getElementById("canvas-host"),
   banner: document.getElementById("status-banner"),
@@ -313,7 +329,7 @@ async function fetchManifestAndBind(assetId, preferredVersion = null) {
     return;
   }
   try {
-    const resp = await fetch(`/studio/jobs/${encodeURIComponent(assetId)}`);
+    const resp = await fetch(`${API_BASE}/studio/jobs/${encodeURIComponent(assetId)}`);
     if (!resp.ok) {
       showBanner(`無法讀取資產清單（HTTP ${resp.status}）`, true);
       return;
@@ -321,9 +337,9 @@ async function fetchManifestAndBind(assetId, preferredVersion = null) {
     const manifest = await resp.json();
     const art = manifest.artifacts || {};
     const urls = {
-      raw: art.raw_highpoly_glb ? `/studio/assets/${assetId}/${art.raw_highpoly_glb}` : null,
-      baked: art.lowpoly_baked_glb ? `/studio/assets/${assetId}/${art.lowpoly_baked_glb}` : null,
-      rigged: art.rigged_final_glb ? `/studio/assets/${assetId}/${art.rigged_final_glb}` : null,
+      raw: art.raw_highpoly_glb ? `${API_BASE}/studio/assets/${assetId}/${art.raw_highpoly_glb}` : null,
+      baked: art.lowpoly_baked_glb ? `${API_BASE}/studio/assets/${assetId}/${art.lowpoly_baked_glb}` : null,
+      rigged: art.rigged_final_glb ? `${API_BASE}/studio/assets/${assetId}/${art.rigged_final_glb}` : null,
     };
     store.setAsset(assetId, urls, preferredVersion);
   } catch (err) {

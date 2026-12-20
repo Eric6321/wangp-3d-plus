@@ -66,13 +66,32 @@ class RuntimeEnvConfig(BaseModel):
     godot_runtime: GodotRuntimeConfig = Field(default_factory=GodotRuntimeConfig)
 
 
+class DeepyAssetPlan(BaseModel):
+    """Deepy 無狀態智慧規劃產出的結構化 3D 資產生成計畫。"""
+
+    model_config = ConfigDict(extra="ignore")
+
+    asset_name: str = Field(min_length=1)
+    category: AssetCategory = AssetCategory.PROP
+    rig_enabled: bool = False
+    optimized_3d_prompt: str = Field(min_length=1)
+    concept_image_prompt: str = Field(min_length=1)
+    recommended_generator_model: str = "hunyuan3d_21_shape"
+    rationale: str = ""
+
+
 class Stage1Config(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["wangp_generate", "external_import"] = "wangp_generate"
     prompt: Optional[str] = None
     reference_image_path: Optional[Path] = None
-    generator_model: str = "hunyuan3d_v2"
+    generator_model: str = "hunyuan3d_21_shape"
+    enable_pbr_paint: bool = True
+    use_deepy_planner: bool = True
+    auto_concept_t2i: bool = True
+    concept_t2i_model: str = ""
+    concept_prompt: str = ""
     seed: int = Field(default=-1, ge=-1)
     external_source_path: Optional[Path] = None
 

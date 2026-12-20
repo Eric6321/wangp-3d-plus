@@ -7,13 +7,15 @@ import socket
 import threading
 import time
 
+from fastapi import FastAPI
 import httpx
 import pytest
+from starlette.routing import Mount
 import uvicorn
 
-from plugin_app.controller import StudioController
+from plugin_app.controller import StudioController, create_studio_router
 from plugin_app.core_schemas import AssetCategory, PresetLoader
-from plugin_app.frontend import create_standalone_app
+from plugin_app.frontend import STATIC_DIR, create_standalone_app
 from tests.conftest import OrchestratorHarness
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +56,11 @@ def test_real_chromium_gradio_and_threejs_viewer_e2e(
     controller.repo.save_atomic(manifest)
 
     app = create_standalone_app(controller)
+    # Mount /studio_3d BEFORE Gradio's catch-all "/" mount (mirrors Wan2GP register_web_app order)
+    sub_app = FastAPI(title="WanGP 3D SubApp")
+    sub_app.include_router(create_studio_router(controller, STATIC_DIR))
+    app.router.routes.insert(0, Mount("/studio_3d", app=sub_app))
+
     port = _find_free_port()
     config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
     server = uvicorn.Server(config)
@@ -152,6 +159,39 @@ def test_real_chromium_gradio_and_threejs_viewer_e2e(
             loaded_ok = int(hud_tris or "0") > 0 and canvas_count >= 1
             offline_banner_ok = bool(banner_text)
             assert loaded_ok or offline_banner_ok, "Viewer neither loaded GLB nor showed status banner"
+
+            # Test C: Subpath mounted viewer (/studio_3d/studio/static/viewer.html)
+            sub_page = context.new_page()
+            sub_page_errors: list[str] = []
+            sub_console_errors: list[str] = []
+            sub_page.on("pageerror", lambda err: sub_page_errors.append(str(err)))
+            sub_page.on(
+                "console",
+                lambda msg: sub_console_errors.append(msg.text)
+                if msg.type == "error"
+                else None,
+            )
+
+            sub_url = (
+                f"{base_url}/studio_3d/studio/static/viewer.html"
+                f"?asset_id={manifest.asset_id}&version=raw"
+            )
+            sub_page.goto(sub_url, wait_until="domcontentloaded", timeout=30000)
+            sub_page.wait_for_timeout(4500)
+
+            sub_tris = sub_page.locator("#hud-tris").inner_text().strip()
+            sub_verts = sub_page.locator("#hud-verts").inner_text().strip()
+            sub_canvas = sub_page.locator("#canvas-host canvas").count()
+            print(
+                f"[Browser Test C] /studio_3d subpath | canvas={sub_canvas} | "
+                f"HUD verts={sub_verts}, tris={sub_tris}"
+            )
+            print(f"[Browser Test C] pageerrors={sub_page_errors}")
+            print(f"[Browser Test C] console_errors={sub_console_errors}")
+
+            assert sub_page_errors == [], f"Subpath viewer pageerrors: {sub_page_errors}"
+            assert not any("SyntaxError" in e for e in sub_console_errors)
+            assert sub_canvas >= 1 and int(sub_tris or "0") == int(hud_tris or "0")
 
             browser.close()
     finally:
