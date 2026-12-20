@@ -165,6 +165,101 @@ class BlenderAdapter(IBlenderAdapter):
             log_path=log_file,
         )
 
+    def _run_gate2_script(
+        self,
+        *,
+        script_name: str,
+        job_json: Path,
+        job_payload: dict,
+        report_json: Path,
+        log_file: Path,
+        cancel_event: threading.Event,
+        on_log: Optional[LogCallback],
+    ) -> AdapterResult[RigReport]:
+        job_json.parent.mkdir(parents=True, exist_ok=True)
+        job_json.write_text(
+            json.dumps(job_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        script = self._env_cfg.paths.engine_scripts_root / "blender" / script_name
+        cmd = self._build_headless_cmd(script, ["--job-json", str(job_json)])
+
+        run_res = self._runner.run(
+            cmd=cmd,
+            cwd=job_json.parent,
+            log_file=log_file,
+            timeout_sec=float(self._env_cfg.execution.stage3_timeout_sec),
+            cancel_event=cancel_event,
+            on_log=on_log,
+        )
+
+        if run_res.status == "timeout":
+            return AdapterResult(
+                success=False,
+                exit_code=run_res.exit_code,
+                duration_sec=run_res.duration_sec,
+                error_code="E9001_STAGE_TIMEOUT",
+                error_message=f"Stage 3b Blender 逾時（>{self._env_cfg.execution.stage3_timeout_sec}s）",
+                log_path=log_file,
+            )
+        if run_res.status == "cancelled":
+            return AdapterResult(
+                success=False,
+                exit_code=run_res.exit_code,
+                duration_sec=run_res.duration_sec,
+                error_code="E9002_USER_CANCELLED",
+                error_message="Stage 3b Blender 已被使用者取消",
+                log_path=log_file,
+            )
+        if run_res.exit_code == 1 or not report_json.is_file():
+            return AdapterResult(
+                success=False,
+                exit_code=run_res.exit_code,
+                duration_sec=run_res.duration_sec,
+                error_code="E2001_BLENDER_CRASH",
+                error_message=f"Blender Stage 3b 執行失敗或缺少 rig_report.json（exit_code={run_res.exit_code}）",
+                log_path=log_file,
+            )
+
+        try:
+            report = RigReport.model_validate_json(report_json.read_text(encoding="utf-8"))
+        except Exception as exc:
+            return AdapterResult(
+                success=False,
+                exit_code=run_res.exit_code,
+                duration_sec=run_res.duration_sec,
+                error_code="E2001_BLENDER_CRASH",
+                error_message=f"rig_report.json 解析失敗: {exc}",
+                log_path=log_file,
+            )
+
+        if report.gate_passed and run_res.exit_code == 0:
+            return AdapterResult(
+                success=True,
+                exit_code=0,
+                duration_sec=run_res.duration_sec,
+                data=report,
+                log_path=log_file,
+            )
+
+        if report.bone_count == 0:
+            error_code = "E3002_EMPTY_SKELETON"
+            error_msg = "Gate 2 失敗：未偵測到任何有效變形骨骼（bone_count=0）"
+        else:
+            error_code = "E3003_RIG_NORMALIZE_GATE2_FAIL"
+            warn_str = "; ".join(report.warnings) if report.warnings else "Gate 2 骨架驗收未通過"
+            error_msg = f"Gate 2 失敗：{warn_str}"
+
+        return AdapterResult(
+            success=False,
+            exit_code=run_res.exit_code,
+            duration_sec=run_res.duration_sec,
+            data=report,
+            error_code=error_code,
+            error_message=error_msg,
+            log_path=log_file,
+        )
+
     def normalize_rigged_asset(
         self,
         rigged_raw_fbx: Path,
@@ -176,19 +271,26 @@ class BlenderAdapter(IBlenderAdapter):
         cancel_event: threading.Event,
         on_log: Optional[LogCallback] = None,
     ) -> AdapterResult[RigReport]:
-        script = self._env_cfg.paths.engine_scripts_root / "blender" / "normalize_rig_for_godot.py"
-        if not script.is_file():
-            return AdapterResult(
-                success=False,
-                exit_code=1,
-                error_code="E3003_RIG_NORMALIZE_GATE2_FAIL",
-                error_message="Phase 4 Blender rig script not yet implemented",
-            )
-        return AdapterResult(
-            success=False,
-            exit_code=1,
-            error_code="E3003_RIG_NORMALIZE_GATE2_FAIL",
-            error_message="Phase 4 Blender rig normalization flow not yet enabled",
+        out_dir = Path(output_glb).parent
+        job_json = out_dir / "stage3b_normalize_job.json"
+        log_file = out_dir.parent / "logs" / "stage3b_normalize.log"
+        payload = {
+            "rigged_raw_fbx": str(Path(rigged_raw_fbx)),
+            "baked_glb": str(Path(baked_glb)),
+            "output_glb": str(Path(output_glb)),
+            "report_json": str(Path(report_json)),
+            "engine_used": engine_used,
+            "seed_used": seed_used,
+            "preserve_textures": True,
+        }
+        return self._run_gate2_script(
+            script_name="normalize_rig_for_godot.py",
+            job_json=job_json,
+            job_payload=payload,
+            report_json=Path(report_json),
+            log_file=log_file,
+            cancel_event=cancel_event,
+            on_log=on_log,
         )
 
     def verify_manual_rig_glb(
@@ -198,19 +300,23 @@ class BlenderAdapter(IBlenderAdapter):
         cancel_event: threading.Event,
         on_log: Optional[LogCallback] = None,
     ) -> AdapterResult[RigReport]:
-        script = self._env_cfg.paths.engine_scripts_root / "blender" / "verify_manual_rig.py"
-        if not script.is_file():
-            return AdapterResult(
-                success=False,
-                exit_code=1,
-                error_code="E3003_RIG_NORMALIZE_GATE2_FAIL",
-                error_message="Phase 4 Blender rig script not yet implemented",
-            )
-        return AdapterResult(
-            success=False,
-            exit_code=1,
-            error_code="E3003_RIG_NORMALIZE_GATE2_FAIL",
-            error_message="Phase 4 Blender manual rig verification not yet enabled",
+        out_dir = Path(report_json).parent
+        job_json = out_dir / "stage3b_manual_verify_job.json"
+        log_file = out_dir.parent / "logs" / "stage3b_manual_verify.log"
+        payload = {
+            "rigged_glb": str(Path(rigged_glb)),
+            "report_json": str(Path(report_json)),
+            "engine_used": "manual_blender",
+            "seed_used": 0,
+        }
+        return self._run_gate2_script(
+            script_name="verify_manual_rig.py",
+            job_json=job_json,
+            job_payload=payload,
+            report_json=Path(report_json),
+            log_file=log_file,
+            cancel_event=cancel_event,
+            on_log=on_log,
         )
 
     def launch_manual_edit_gui(

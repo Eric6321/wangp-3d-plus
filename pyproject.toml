@@ -28,4 +28,5 @@ exclude = ["workspaces*", "docs*", "schemas*", "engine_scripts*", "tests*"]
 testpaths = ["tests"]
 markers = [
     "real_blender: Real Blender 4.2.1 LTS + OPTIX end-to-end verification tests",
+    "real_unirig: Real UniRig Python 3.11 CUDA venv end-to-end verification tests",
 ]
