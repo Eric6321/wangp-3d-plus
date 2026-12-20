@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wangp-3d-plus"
+version = "0.1.0"
+description = "WanGP 3D Asset Studio — AI 3D asset generation, retopology/baking, rigging, and Godot 4 LOD verification pipeline."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0,<3.0",
+    "pyyaml>=6.0",
+    "pygltflib>=1.16",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["plugin_app*"]
+exclude = ["workspaces*", "docs*", "schemas*", "engine_scripts*", "tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

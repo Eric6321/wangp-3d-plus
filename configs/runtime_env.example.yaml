@@ -3,8 +3,8 @@
 
 paths:
   # 外掛工作區與內部腳本根目錄
-  workspaces_root: "E:/wangp-3d-plus/workspaces"
-  engine_scripts_root: "E:/wangp-3d-plus/engine_scripts"
+  workspaces_root: "D:/wangp-3d-plus/workspaces"
+  engine_scripts_root: "D:/wangp-3d-plus/engine_scripts"
 
   # 既有的重拓撲與 PBR 烘焙核心倉儲（外部引用，不重複複製）
   lowpoly_remesher_root: "E:/blender_plugin/lowpoly_remesher"
@@ -18,7 +18,7 @@ paths:
 
   # Godot 4.7.2 執行檔與專用驗證沙盒專案
   godot_exe: "E:/tools/Godot_v4.7.2/Godot_v4.7.2-stable_win64.exe"
-  godot_sandbox_project: "E:/wangp-3d-plus/engine_scripts/godot_sandbox"
+  godot_sandbox_project: "D:/wangp-3d-plus/engine_scripts/godot_sandbox"
 
   # 單鍵發佈的預設正式遊戲專案根目錄
   default_publish_target: "D:/game_center/wc4"
