@@ -1,6 +1,9 @@
 """
 WanGP 3D Asset Studio — core_schemas Pydantic v2 資料契約參考實作
-實作時可依 03_Project_Structure_and_Integration.md 拆分至 plugin_app/core_schemas/ 下之各子模組。
+
+模組遷移定位：
+此檔為規格基準，Phase 1 拆分落地至 `plugin_app/core_schemas/` 後，
+所有正式程式碼僅能從 `plugin_app.core_schemas` 匯入，禁止雙份維護。
 """
 from __future__ import annotations
 
@@ -8,7 +11,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Generic, Literal, Optional, TypeVar
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class AssetCategory(str, Enum):
@@ -52,9 +55,9 @@ class RiggerEngine(str, Enum):
     SKINTOKENS = "skintokens"  # 預留未來擴充
 
 
-class RuntimeEnvConfig(BaseModel):
-    """從 configs/runtime_env.yaml 載入的本機執行環境路徑與逾時設定"""
-    model_config = ConfigDict(frozen=True)
+class PathsConfig(BaseModel):
+    """對應 configs/runtime_env.yaml 的 paths 區段"""
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     workspaces_root: Path
     engine_scripts_root: Path
@@ -66,13 +69,47 @@ class RuntimeEnvConfig(BaseModel):
     godot_sandbox_project: Path
     default_publish_target: Optional[Path] = None
 
+
+class ExecutionConfig(BaseModel):
+    """對應 configs/runtime_env.yaml 的 execution 區段"""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
     stage2_timeout_sec: int = Field(default=300, ge=30, le=1800)
     stage3_timeout_sec: int = Field(default=240, ge=30, le=1200)
     stage4b_timeout_sec: int = Field(default=120, ge=20, le=600)
     gpu_cooldown_sec: float = Field(default=1.5, ge=0.0, le=10.0)
 
 
+class BlenderRuntimeConfig(BaseModel):
+    """對應 configs/runtime_env.yaml 的 blender_runtime 區段"""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    use_factory_startup: bool = False
+    compute_device: str = "OPTIX"
+    expected_addons: list[str] = Field(default_factory=list)
+
+
+class GodotRuntimeConfig(BaseModel):
+    """對應 configs/runtime_env.yaml 的 godot_runtime 區段"""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    offscreen_position: tuple[int, int] = (-32000, -32000)
+    default_resolution: tuple[int, int] = (1024, 1024)
+
+
+class RuntimeEnvConfig(BaseModel):
+    """從 configs/runtime_env.yaml 載入的本機執行環境路徑與逾時設定"""
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    paths: PathsConfig
+    execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
+    blender_runtime: BlenderRuntimeConfig = Field(default_factory=BlenderRuntimeConfig)
+    godot_runtime: GodotRuntimeConfig = Field(default_factory=GodotRuntimeConfig)
+
+
 class Stage1Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     mode: Literal["wangp_generate", "external_import"] = "wangp_generate"
     prompt: Optional[str] = None
     reference_image_path: Optional[Path] = None
@@ -80,17 +117,19 @@ class Stage1Config(BaseModel):
     seed: int = Field(default=-1, ge=-1)
     external_source_path: Optional[Path] = None
 
-    @field_validator("external_source_path")
-    @classmethod
-    def validate_external_source(cls, v: Optional[Path], info) -> Optional[Path]:
-        if info.data.get("mode") == "external_import" and v is None:
+    @model_validator(mode="after")
+    def validate_external_source(self) -> Stage1Config:
+        if self.mode == "external_import" and self.external_source_path is None:
             raise ValueError("external_import 模式必須指定 external_source_path")
-        return v
+        return self
 
 
 class Stage2Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     preset: Literal["prop", "unit", "hero"] = "prop"
     target_faces: int = Field(default=5000, ge=500, le=80000)
+    budget_max_triangles: int = Field(default=11000, ge=500, le=200000)
     remesh_engine: RemeshEngine = RemeshEngine.REQUAD
     texture_size: Literal[1024, 2048, 4096] = 2048
     use_optix: bool = True
@@ -100,6 +139,8 @@ class Stage2Config(BaseModel):
 
 
 class Stage3Config(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enabled: bool = False
     engine: RiggerEngine = RiggerEngine.UNIRIG
     seed: int = Field(default=42, ge=0)
@@ -109,26 +150,50 @@ class Stage3Config(BaseModel):
 
 
 class Stage4BConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     distances_m: list[float] = Field(default_factory=lambda: [2.0, 15.0, 40.0])
     mesh_lod_threshold: float = Field(default=1.0, ge=0.0, le=4.0)
     resolution: tuple[int, int] = (1024, 1024)
     disable_lod_for_export: bool = False
     clean_import_cache: bool = True
+    import_template: str = "static_prop.import.tmpl"
 
     @field_validator("distances_m")
     @classmethod
     def validate_distances(cls, v: list[float]) -> list[float]:
         if len(v) < 2 or any(d <= 0 for d in v):
             raise ValueError("至少需要 2 個大於 0 公尺的測試距離")
+        if len(set(v)) != len(v):
+            raise ValueError("測試距離不可重複")
         return sorted(v)
+
+
+class CategoryPresetConfig(BaseModel):
+    """單一資產分類預設組態"""
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str
+    stage2: Stage2Config
+    stage3: Stage3Config
+    stage4b: Stage4BConfig
+
+
+class PresetsFileConfig(BaseModel):
+    """對應 configs/presets.yaml 的整檔驗證模型"""
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["1.0"] = "1.0"
+    remesh_fallback_order: list[RemeshEngine]
+    presets: dict[AssetCategory, CategoryPresetConfig]
 
 
 class RawMeshMetrics(BaseModel):
     """Gate 0：原始高模體檢報告"""
-    file_size_bytes: int = Field(gt=0)
-    mesh_count: int = Field(ge=1)
-    vertex_count: int = Field(ge=3)
-    triangle_count: int = Field(ge=1)
+    file_size_bytes: int = Field(ge=0)
+    mesh_count: int = Field(ge=0)
+    vertex_count: int = Field(ge=0)
+    triangle_count: int = Field(ge=0)
     material_count: int = Field(ge=0)
     bbox_meters: tuple[float, float, float]
     gate_passed: bool
@@ -136,10 +201,10 @@ class RawMeshMetrics(BaseModel):
 
 class Stage2MetricsReport(BaseModel):
     """Gate 1：對應 verify_glb_metrics.py 輸出的重拓撲與烘焙驗收報告"""
-    triangle_count: int = Field(ge=1)
-    vertex_count: int = Field(ge=3)
+    triangle_count: int = Field(ge=0)
+    vertex_count: int = Field(ge=0)
     budget_limit: int = Field(ge=1)
-    uv_channels: int = Field(ge=1)
+    uv_channels: int = Field(ge=0)
     origin_bottom_offset_m: float
     albedo_non_black: bool
     normal_non_black: bool
@@ -153,7 +218,7 @@ class RigReport(BaseModel):
     """Gate 2：UniRig 綁定與 Blender 標準化後的骨架驗收報告"""
     engine_used: str
     seed_used: int
-    bone_count: int = Field(ge=1)
+    bone_count: int = Field(ge=0)
     root_bone_names: list[str]
     has_cyclic_hierarchy: bool = False
     has_negative_scale: bool = False
@@ -178,7 +243,7 @@ class GodotLodReport(BaseModel):
     import_errors_count: int = Field(ge=0)
     memory_leaks_count: int = Field(ge=0)
     lod_threshold: float
-    base_triangles: int = Field(ge=1)
+    base_triangles: int = Field(ge=0)
     bound_materials: list[str] = Field(default_factory=list)
     snapshots: list[LodSnapshotMetric] = Field(default_factory=list)
     lod_monotonic_decreasing: bool

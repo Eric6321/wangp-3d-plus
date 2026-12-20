@@ -4,8 +4,19 @@
 
 ---
 
+## 執行紀律與反造假紅線
+
+所有參與本專案開發與驗證的 Agent 必須嚴格遵守以下不可逾越之紀律：
+
+1. **逐階段停等驗證**：每完成一個 Phase 必須停止推進，於 `docs/reports/PHASE_{N}_REPORT.md` 提交驗證報告，待人工確認後才可進入下一 Phase。
+2. **禁止虛假測試與 Mock 冒充實機**：僅 Phase 2 協調層單元測試允許使用 Mock Adapter；Phase 3（Blender）、Phase 4（UniRig）、Phase 5（Godot 4）與 Phase 6（UI）必須針對真實本機執行檔與真實 `.glb` 執行驗證。
+3. **禁止謊報通過**：若本機缺少工具、執行檔路徑不存在或驗證失敗，狀態必須誠實標記為 `BLOCKED` 或 `FAILED`，嚴禁偽造輸出、手寫假 JSON 或略過失敗斷言。
+4. **強制證據附件**：每份報告必須附上「實際執行的完整指令」、「未刪改的 stdout/stderr 原文輸出」與「產出檔案清單及大小」。
+
+---
+
 ## Phase 0：專案骨架與組態基線
-**目標**：建立 `wangp_3d_studio/` 專案結構、依賴宣告與組態範本。
+**目標**：於當前倉儲根目錄（`wangp-3d-plus`）建立專案結構、依賴宣告與組態範本（禁止在倉儲內再建一層重複的專案子目錄）。
 - **產出檔案**：
   - `pyproject.toml`（`pydantic>=2.0`, `pyyaml`, `pygltflib`, `pytest` 等）
   - `.gitignore`（排除 `workspaces/`, `*.pyc`, `configs/runtime_env.yaml`, `engine_scripts/godot_sandbox/.godot/`）
