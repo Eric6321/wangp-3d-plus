@@ -38,4 +38,5 @@ markers = [
     "real_unirig: Real UniRig Python 3.11 CUDA venv end-to-end verification tests",
     "real_godot: Real Godot 4.7.2 two-pass LOD sandbox end-to-end verification tests",
     "real_ui: Real local FastAPI + Gradio live server end-to-end verification tests",
+    "real_browser: Real Chromium Playwright browser rendering and Three.js viewer E2E tests",
 ]
