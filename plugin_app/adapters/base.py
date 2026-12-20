@@ -4,7 +4,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
 import threading
-from typing import Callable, Optional
+from typing import Callable, Literal, Mapping, Optional, Protocol, Sequence
 
 from plugin_app.core_schemas import (
     AdapterResult,
@@ -20,6 +20,39 @@ from plugin_app.core_schemas import (
 )
 
 LogCallback = Callable[[str], None]
+
+
+class ISubprocessResult(Protocol):
+    """子程序執行結果抽象協定（解耦 adapters 與 job_orchestrator）。"""
+
+    @property
+    def exit_code(self) -> int: ...
+
+    @property
+    def duration_sec(self) -> float: ...
+
+    @property
+    def status(self) -> Literal["completed", "timeout", "cancelled"]: ...
+
+    @property
+    def pid(self) -> int: ...
+
+
+class ISubprocessRunner(Protocol):
+    """子程序執行器抽象協定，由外部注入實作（如 SubprocessRunner）。"""
+
+    def run(
+        self,
+        cmd: Sequence[str],
+        cwd: Path,
+        log_file: Path,
+        timeout_sec: float,
+        cancel_event: threading.Event,
+        on_log: Optional[LogCallback] = None,
+        env_overrides: Optional[Mapping[str, str]] = None,
+    ) -> ISubprocessResult: ...
+
+    def kill_process_tree(self, pid: int) -> None: ...
 
 
 class IModelSourceAdapter(ABC):
@@ -129,6 +162,8 @@ class IGodotAdapter(ABC):
 
 __all__ = [
     "LogCallback",
+    "ISubprocessResult",
+    "ISubprocessRunner",
     "IModelSourceAdapter",
     "IBlenderAdapter",
     "IRiggerAdapter",

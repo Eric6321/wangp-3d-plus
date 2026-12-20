@@ -26,3 +26,6 @@ exclude = ["workspaces*", "docs*", "schemas*", "engine_scripts*", "tests*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "real_blender: Real Blender 4.2.1 LTS + OPTIX end-to-end verification tests",
+]
