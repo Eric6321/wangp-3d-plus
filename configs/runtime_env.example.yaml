@@ -1,0 +1,46 @@
+# configs/runtime_env.example.yaml
+# 本機執行環境組態範本（請複製為 configs/runtime_env.yaml 並依實機安裝路徑調整）
+
+paths:
+  # 外掛工作區與內部腳本根目錄
+  workspaces_root: "E:/wangp_3d_studio/workspaces"
+  engine_scripts_root: "E:/wangp_3d_studio/engine_scripts"
+
+  # 既有的重拓撲與 PBR 烘焙核心倉儲（外部引用，不重複複製）
+  lowpoly_remesher_root: "E:/blender_plugin/lowpoly_remesher"
+
+  # Blender 4.2.1 LTS 執行檔
+  blender_exe: "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe"
+
+  # UniRig 獨立 Python 3.11 CUDA 虛擬環境與模型倉儲
+  unirig_python_exe: "E:/ai_envs/unirig_py311/Scripts/python.exe"
+  unirig_repo_root: "E:/ai_models/UniRig"
+
+  # Godot 4.7.2 執行檔與專用驗證沙盒專案
+  godot_exe: "E:/tools/Godot_v4.7.2/Godot_v4.7.2-stable_win64.exe"
+  godot_sandbox_project: "E:/wangp_3d_studio/engine_scripts/godot_sandbox"
+
+  # 單鍵發佈的預設正式遊戲專案根目錄
+  default_publish_target: "D:/game_center/wc4"
+
+execution:
+  # 各階段硬逾時保護（秒），逾時即執行 taskkill /F /T 回收顯存
+  stage2_timeout_sec: 300
+  stage3_timeout_sec: 240
+  stage4b_timeout_sec: 120
+
+  # 子程序退出後的 GPU VRAM 冷卻等待秒數（適用單張 16GB VRAM 環境）
+  gpu_cooldown_sec: 1.5
+
+blender_runtime:
+  # 啟動時驗證這些必要外掛是否已啟用（對應既有 Blender 4.2.1 環境）
+  use_factory_startup: false
+  compute_device: "OPTIX"
+  expected_addons:
+    - "hiyi_lowpoly_remesher"   # 提供 bpy.ops.hiyi.retopo_and_bake
+    - "auto_rig_pro"            # 僅人工精修開窗時使用
+
+godot_runtime:
+  # Pass 2 離屏渲染視窗座標與預設解析度
+  offscreen_position: [-32000, -32000]
+  default_resolution: [1024, 1024]

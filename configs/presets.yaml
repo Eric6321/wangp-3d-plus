@@ -1,0 +1,136 @@
+# configs/presets.yaml
+# 資產分類預算與各階段預設參數表
+
+schema_version: "1.0"
+
+# 重拓撲引擎備援順序（當主引擎於極端拓撲失敗時自動降級重試）
+remesh_fallback_order:
+  - "requad"          # 主力引擎（既有 Gate 1 已驗證於 Blender 4.2.1 LTS）
+  - "autoremesher"    # 第一備援（AutoRemesher 1.0）
+  - "quadriflow"      # 第二備援（Blender 內建 QuadriFlow）
+
+presets:
+  # 1. 靜態小型道具（武器、箱子、裝飾物）
+  prop:
+    display_name: "靜態道具 (Prop)"
+    stage2:
+      preset: "prop"
+      target_faces: 2500          # 目標四邊形基準，匯出約 5,000 三角面以內
+      budget_max_triangles: 5500  # Gate 1 硬上限（含 10% 容差）
+      remesh_engine: "requad"
+      texture_size: 1024
+      use_optix: true
+      auto_extrusion: true
+      ground_to_origin: true      # 底部中心貼齊 (0.0, 0.0, 0.0)
+      face_negative_y: true       # 正面朝 Blender -Y，對齊 Godot -Z
+    stage3:
+      enabled: false
+    stage4b:
+      distances_m: [2.0, 12.0, 35.0]
+      mesh_lod_threshold: 1.0
+      disable_lod_for_export: false
+      clean_import_cache: true
+      import_template: "static_prop.import.tmpl"
+
+  # 2. 靜態建築與大型場景物件
+  building:
+    display_name: "建築與結構 (Building)"
+    stage2:
+      preset: "prop"
+      target_faces: 6000
+      budget_max_triangles: 14000
+      remesh_engine: "requad"
+      texture_size: 2048
+      use_optix: true
+      auto_extrusion: true
+      ground_to_origin: true
+      face_negative_y: true
+    stage3:
+      enabled: false
+    stage4b:
+      distances_m: [5.0, 25.0, 60.0]
+      mesh_lod_threshold: 1.2
+      disable_lod_for_export: false
+      clean_import_cache: true
+      import_template: "static_prop.import.tmpl"
+
+  # 3. 戰場一般單位（RTS 批量出場角色）
+  unit:
+    display_name: "戰場單位 (Unit)"
+    stage2:
+      preset: "unit"
+      target_faces: 4000          # 匯出約 8,000 三角面，兼顧多單位同屏效能
+      budget_max_triangles: 9000
+      remesh_engine: "requad"
+      texture_size: 2048
+      use_optix: true
+      auto_extrusion: true
+      ground_to_origin: true
+      face_negative_y: true
+    stage3:
+      enabled: true
+      engine: "unirig"
+      seed: 42
+      preserve_textures: true
+      auto_normalize_blender: true
+      export_format: "glb"
+    stage4b:
+      distances_m: [3.0, 15.0, 40.0]
+      mesh_lod_threshold: 1.0
+      disable_lod_for_export: false
+      clean_import_cache: true
+      import_template: "rigged_character.import.tmpl"
+
+  # 4. 核心英雄角色（近景鏡頭與特寫需求）
+  hero:
+    display_name: "核心英雄 (Hero)"
+    stage2:
+      preset: "hero"
+      target_faces: 12000         # 匯出約 24,000 三角面，保留臉部與關節線段密度
+      budget_max_triangles: 26000
+      remesh_engine: "requad"
+      texture_size: 4096
+      use_optix: true
+      auto_extrusion: true
+      ground_to_origin: true
+      face_negative_y: true
+    stage3:
+      enabled: true
+      engine: "unirig"
+      seed: 42
+      preserve_textures: true
+      auto_normalize_blender: true
+      export_format: "glb"
+    stage4b:
+      distances_m: [2.0, 12.0, 35.0]
+      mesh_lod_threshold: 0.8     # 較保守的 LOD 降面門檻，保護臉部與關節細節
+      disable_lod_for_export: false
+      clean_import_cache: true
+      import_template: "rigged_character.import.tmpl"
+
+  # 5. 非人形怪物與首領（充分發揮 UniRig 跨物種綁定優勢）
+  creature:
+    display_name: "非人形生物 / 首領 (Creature)"
+    stage2:
+      preset: "hero"
+      target_faces: 10000
+      budget_max_triangles: 22000
+      remesh_engine: "requad"
+      texture_size: 2048
+      use_optix: true
+      auto_extrusion: true
+      ground_to_origin: true
+      face_negative_y: true
+    stage3:
+      enabled: true
+      engine: "unirig"
+      seed: 42
+      preserve_textures: true
+      auto_normalize_blender: true
+      export_format: "glb"
+    stage4b:
+      distances_m: [3.0, 18.0, 45.0]
+      mesh_lod_threshold: 1.0
+      disable_lod_for_export: false
+      clean_import_cache: true
+      import_template: "rigged_character.import.tmpl"
