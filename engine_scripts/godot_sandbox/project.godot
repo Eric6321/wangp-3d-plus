@@ -1,0 +1,14 @@
+; Engine configuration file.
+; Dedicated Godot 4.7.2 Forward+ LOD verification sandbox for WanGP 3D Asset Studio.
+
+config_version=5
+
+[application]
+
+config/name="WanGP 3D Asset Studio LOD Sandbox"
+run/main_scene="res://scenes/lod_inspector.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+
+[rendering]
+
+renderer/rendering_method="forward_plus"

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .adapter_blender import BlenderAdapter
+from .adapter_godot import GodotAdapter
 from .adapter_unirig import UniRigAdapter
 from .adapter_wangp import WanGPAdapter
 from .base import (
@@ -25,4 +26,5 @@ __all__ = [
     "WanGPAdapter",
     "BlenderAdapter",
     "UniRigAdapter",
+    "GodotAdapter",
 ]
