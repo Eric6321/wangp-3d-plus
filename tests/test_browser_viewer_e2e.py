@@ -95,9 +95,10 @@ def test_real_chromium_gradio_and_threejs_viewer_e2e(
                 else None,
             )
 
-            # Test A: Real Gradio 6 root page rendering
-            page.goto(f"{base_url}/", wait_until="networkidle", timeout=30000)
+            # Test A: Real Gradio 6 root page rendering (active gr.Timer prevents networkidle)
+            page.goto(f"{base_url}/", wait_until="domcontentloaded", timeout=30000)
             page.wait_for_selector("text=WanGP 3D Asset Studio", timeout=15000)
+            page.wait_for_selector("iframe[title='WanGP 3D Asset Viewer']", timeout=15000)
             iframe_count = page.locator("iframe[title='WanGP 3D Asset Viewer']").count()
             body_text = page.locator("body").inner_text()
             print(f"\n[Browser Test A] Gradio 6 loaded | iframe_count={iframe_count}")

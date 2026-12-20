@@ -290,3 +290,100 @@ class TestNativeEnvAndVramRelease:
         plug._release_host_gpu()
         assert called == ["release_model"]
 
+
+class TestUiAutoRefreshAndAnsiStrip:
+    def test_strip_ansi_codes_removes_godot_terminal_colors(self) -> None:
+        from plugin_app.frontend.tab_state_sync import strip_ansi_codes
+
+        raw = "\x1b[92m[ DONE ]\x1b[39m reimport\n\x1b[33mWARN\x1b[0m ok"
+        assert strip_ansi_codes(raw) == "[ DONE ] reimport\nWARN ok"
+
+    def test_poll_timer_updates_pil_gallery_table_concept_once_then_skips(
+        self, orchestrator_harness, tmp_path: Path
+    ) -> None:
+        import gradio as gr
+        from PIL import Image
+        from plugin_app.core_schemas import GodotLodReport, LodSnapshotMetric
+        from plugin_app.frontend import build_studio_tab
+
+        presets = PresetLoader.load_presets(REPO_ROOT / "configs" / "presets.yaml")
+        ctrl = StudioController(
+            repo=orchestrator_harness.repo,
+            env_cfg=orchestrator_harness.env_cfg,
+            presets_cfg=presets,
+            orchestrator=orchestrator_harness.orchestrator,
+        )
+        m = ctrl.create_job(
+            name="AutoRefreshCar",
+            category=AssetCategory.PROP,
+            s1=Stage1Config(mode="wangp_generate", prompt="civic ek9"),
+        )
+        ws = orchestrator_harness.repo.workspace_dir(m.asset_id)
+
+        # Write real valid PNG files for concept image and 6 Godot LOD screenshots
+        concept_path = ws / "01_raw" / f"{m.slug}_concept.png"
+        Image.new("RGB", (64, 64), (240, 240, 240)).save(concept_path)
+
+        snaps: list[LodSnapshotMetric] = []
+        for dist, tris, ratio in ((2.0, 5010, 0.0), (12.0, 2504, 0.5), (35.0, 1252, 0.75)):
+            s_rel = f"04_godot_verify/{m.slug}_lod_{int(dist)}m_shaded.png"
+            w_rel = f"04_godot_verify/{m.slug}_lod_{int(dist)}m_wire.png"
+            Image.new("RGB", (64, 64), (100, 150, 200)).save(ws / s_rel)
+            Image.new("RGB", (64, 64), (50, 200, 50)).save(ws / w_rel)
+            snaps.append(
+                LodSnapshotMetric(
+                    distance_m=dist,
+                    shaded_png_rel=s_rel,
+                    wireframe_png_rel=w_rel,
+                    rendered_triangles=tris,
+                    reduction_ratio=ratio,
+                )
+            )
+
+        m.status = JobStatus.VERIFIED
+        m.last_valid_status = JobStatus.VERIFIED
+        m.artifacts.concept_image_png = f"01_raw/{m.slug}_concept.png"
+        m.artifacts.lowpoly_baked_glb = f"02_baked/{m.slug}_baked.glb"
+        m.reports.gate3_godot_lod = GodotLodReport(
+            godot_version="4.7.2",
+            import_errors_count=0,
+            memory_leaks_count=0,
+            lod_threshold=1.0,
+            base_triangles=5010,
+            bound_materials=["Mat_Baked"],
+            snapshots=snaps,
+            lod_monotonic_decreasing=True,
+            gate_passed=True,
+        )
+        orchestrator_harness.repo.save_atomic(m)
+        ctrl.log_bus.publish_log(m.asset_id, "\x1b[92m[ DONE ]\x1b[39m reimport")
+
+        with gr.Blocks():
+            comps = build_studio_tab(ctrl, api_base_url="/studio_3d")
+        poll_fn = comps["on_poll_status"]
+
+        # First tick with empty signature -> updates all visual artifacts
+        status_txt, log_txt, concept_img, gallery, table, viewer_html, new_sig = poll_fn(m.asset_id, "")
+        assert "VERIFIED" in status_txt
+        assert "\x1b[" not in log_txt and "[ DONE ] reimport" in log_txt
+        assert isinstance(concept_img, Image.Image) and concept_img.size == (64, 64)
+        assert len(gallery) == 6
+        assert all(isinstance(im, Image.Image) and isinstance(cap, str) for im, cap in gallery)
+        assert table == [
+            ["2m", "5010", "0.0%", "PASS"],
+            ["12m", "2504", "50.0%", "PASS"],
+            ["35m", "1252", "75.0%", "PASS"],
+        ]
+        assert "version=baked" in viewer_html and new_sig != ""
+
+        # Second tick with same signature -> visual widgets return gr.skip() (no flicker!)
+        skip_sentinel = getattr(gr, "skip", gr.update)()
+        s2, l2, c2, g2, t2, v2, sig2 = poll_fn(m.asset_id, new_sig)
+        assert "VERIFIED" in s2 and "[ DONE ] reimport" in l2
+        assert c2 == skip_sentinel
+        assert g2 == skip_sentinel
+        assert t2 == skip_sentinel
+        assert v2 == skip_sentinel
+        assert sig2 == new_sig
+
+

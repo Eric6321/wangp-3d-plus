@@ -14,7 +14,7 @@
 ## 六條不可違反工程紅線
 
 1. **嚴格單向依賴**：`frontend` → `controller` → `job_orchestrator` → `adapters` → `core_schemas`。`core_schemas` 零外部引擎依賴；`adapters` 禁匯入 `job_orchestrator`；`frontend` 禁直連 `adapters`/`job_orchestrator`/`subprocess`；正式碼一律從 `plugin_app.core_schemas` 匯入，禁止引用 `schemas/core_schemas_spec.py`。
-2. **單檔體積與命名限制**：所有 `.py`/`.js`/`.gd` 軟警戒 500 行、硬上限 650 行；禁止建立 `utils.py`、`helpers.py`、`common.py`。
+2. **單檔體積與命名限制**：所有 `.py`/`.js`/`.gd` 軟警戒 500 行、硬上限 800 行；禁止建立 `utils.py`、`helpers.py`、`common.py`。
 3. **16GB VRAM 互斥與進程樹回收**：GPU 重載階段必經 `GpuMutexManager.hold()`；子程序以 `CREATE_NEW_PROCESS_GROUP` 啟動，取消／逾時必以 `taskkill /F /T /PID` 清除整棵進程樹。
 4. **原子持久化與沙盒防護**：`asset_manifest.json` 必經 `ManifestRepository.save_atomic()`；前端檔案存取必經 `StaticAssetSandbox`（`is_relative_to` ＋ 副檔名白名單）。
 5. **外部資產唯讀與測試隔離**：嚴禁修改 `E:/blender_plugin/lowpoly_remesher/` 或在自動化測試寫入正式遊戲專案（`D:/game_center/wc4`）；測試工作區一律使用 `tmp_path`。

@@ -4,8 +4,10 @@ configs/runtime_env.yaml
 # Asset workspaces & generated artifacts
 workspaces/
 
-# Godot 4 sandbox import cache
+# Godot 4 sandbox import cache & runtime staging files
 engine_scripts/godot_sandbox/.godot/
+engine_scripts/godot_sandbox/staging/*
+!engine_scripts/godot_sandbox/staging/.gitkeep
 
 # Python bytecode & tool caches
 __pycache__/

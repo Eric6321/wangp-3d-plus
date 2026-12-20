@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+import re
+from typing import Any, Callable, Optional
+
+from PIL import Image
 
 from plugin_app.core_schemas import (
     AssetCategory,
@@ -16,6 +19,104 @@ from plugin_app.core_schemas import (
 )
 
 IMAGE_REF_MODELS = frozenset({"hunyuan3d_21_shape", "pixal3d", "trellis2_shape"})
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
+
+def strip_ansi_codes(text: str) -> str:
+    """Strip ANSI terminal escape sequences (e.g. Godot console colors) from log text."""
+    if not text:
+        return ""
+    return _ANSI_ESCAPE_RE.sub("", text)
+
+
+def load_preview_image(path: Path) -> Optional[Image.Image]:
+    """Load an image file into an in-memory PIL.Image copy so file handles close immediately."""
+    try:
+        if not path.is_file():
+            return None
+        with Image.open(path) as img:
+            return img.copy()
+    except Exception:
+        return None
+
+
+def compute_asset_visual_signature(manifest: AssetManifest) -> str:
+    """Compute a deterministic signature of all visual artifacts for flicker-free UI change detection."""
+    art = manifest.artifacts
+    g3 = manifest.reports.gate3_godot_lod
+    g3_snaps = len(g3.snapshots) if g3 is not None else 0
+    g3_passed = g3.gate_passed if g3 is not None else None
+    updated_iso = manifest.updated_at.isoformat() if manifest.updated_at else ""
+    parts = (
+        manifest.asset_id,
+        manifest.status.value,
+        updated_iso,
+        art.concept_image_png or "",
+        art.raw_highpoly_glb or "",
+        art.lowpoly_baked_glb or "",
+        art.rigged_final_glb or "",
+        str(g3_snaps),
+        str(g3_passed),
+    )
+    return "|".join(parts)
+
+
+def resolve_viewer_version(manifest: AssetManifest) -> str:
+    """Select the highest available 3D viewer version for the asset."""
+    if manifest.artifacts.rigged_final_glb:
+        return "rigged"
+    if manifest.artifacts.lowpoly_baked_glb:
+        return "baked"
+    return "raw"
+
+
+def build_lod_views(
+    resolve_file_fn: Callable[[str, str], Path],
+    manifest: AssetManifest,
+) -> tuple[list[tuple[Image.Image, str]], list[list[str]]]:
+    """Build PIL-backed 6-image Godot LOD gallery and stringified 2D table rows."""
+    report = manifest.reports.gate3_godot_lod
+    if report is None:
+        return [], []
+    gallery_items: list[tuple[Image.Image, str]] = []
+    table_rows: list[list[str]] = []
+    gate_label = "PASS" if report.gate_passed else "FAIL"
+    for snap in report.snapshots:
+        dist_label = f"{snap.distance_m:g}m"
+        for rel, kind in (
+            (snap.shaded_png_rel, "Shaded"),
+            (snap.wireframe_png_rel, "Wire"),
+        ):
+            try:
+                abs_path = resolve_file_fn(manifest.asset_id, rel)
+                pil_img = load_preview_image(abs_path)
+                if pil_img is not None:
+                    gallery_items.append((pil_img, f"{dist_label} {kind} ({snap.rendered_triangles} tris)"))
+            except (PermissionError, FileNotFoundError):
+                pass
+        table_rows.append(
+            [
+                dist_label,
+                str(snap.rendered_triangles),
+                f"{snap.reduction_ratio * 100:.1f}%",
+                gate_label,
+            ]
+        )
+    return gallery_items, table_rows
+
+
+def load_concept_preview_image(
+    resolve_file_fn: Callable[[str, str], Path],
+    manifest: AssetManifest,
+) -> Optional[Image.Image]:
+    """Load the auto-generated Stage 1B white-background concept image as PIL.Image."""
+    if not manifest.artifacts.concept_image_png:
+        return None
+    try:
+        abs_path = resolve_file_fn(manifest.asset_id, manifest.artifacts.concept_image_png)
+        return load_preview_image(abs_path)
+    except (PermissionError, FileNotFoundError):
+        return None
 
 
 def parse_distances(raw: str) -> list[float]:

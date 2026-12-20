@@ -12,10 +12,15 @@ def render_viewer_iframe(
     asset_id: str,
     version: str = "baked",
     api_base_url: str = "",
+    cache_bust: str = "",
 ) -> str:
     """Build iframe HTML pointing to the Three.js viewer served by /studio/static/viewer.html."""
     base = api_base_url.rstrip("/")
-    query = f"?asset_id={asset_id}&version={version}" if asset_id else ""
+    if asset_id:
+        cb = f"&v={cache_bust}" if cache_bust else ""
+        query = f"?asset_id={asset_id}&version={version}{cb}"
+    else:
+        query = ""
     src = f"{base}/studio/static/viewer.html{query}"
     return (
         f'<iframe src="{src}" title="WanGP 3D Asset Viewer" '
@@ -85,6 +90,7 @@ def build_left_controls(default_publish_target: str) -> dict[str, Any]:
             )
             c["s1_concept_preview"] = gr.Image(
                 label="自動生成的白底概念圖預覽",
+                type="pil",
                 interactive=False,
                 height=180,
             )
@@ -160,7 +166,7 @@ def build_right_viewer_and_gallery(api_base_url: str = "") -> dict[str, Any]:
     )
     c["lod_table"] = gr.Dataframe(
         headers=["距離 (m)", "實機繪製面數", "降面率", "Gate 3 狀態"],
-        datatype=["number", "number", "str", "str"],
+        datatype=["str", "str", "str", "str"],
         interactive=False,
         label="Godot 4 RenderingServer LOD 遙測對照表",
     )

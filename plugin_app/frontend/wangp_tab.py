@@ -21,44 +21,23 @@ from .tab_panels import (
     render_viewer_iframe,
 )
 from .tab_state_sync import (
+    build_lod_views,
     build_stage_configs_from_form,
+    compute_asset_visual_signature,
     extract_form_values_from_manifest,
     format_manual_edit_guidance,
+    load_concept_preview_image,
+    resolve_viewer_version,
+    strip_ansi_codes,
     validate_stage1_form,
 )
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def _extract_lod_views(
-    controller: StudioController,
-    manifest: AssetManifest,
-) -> tuple[list[tuple[str, str]], list[list[Any]]]:
-    report = manifest.reports.gate3_godot_lod
-    if report is None:
-        return [], []
-    gallery_items: list[tuple[str, str]] = []
-    table_rows: list[list[Any]] = []
-    gate_label = "PASS" if report.gate_passed else "FAIL"
-    for snap in report.snapshots:
-        for rel, kind in (
-            (snap.shaded_png_rel, "Shaded"),
-            (snap.wireframe_png_rel, "Wireframe"),
-        ):
-            try:
-                abs_path = controller.resolve_asset_file(manifest.asset_id, rel)
-                gallery_items.append((str(abs_path), f"{snap.distance_m}m {kind}"))
-            except (PermissionError, FileNotFoundError):
-                pass
-        table_rows.append(
-            [
-                snap.distance_m,
-                snap.rendered_triangles,
-                f"{snap.reduction_ratio * 100:.1f}%",
-                gate_label,
-            ]
-        )
-    return gallery_items, table_rows
+def _gr_skip():
+    skip_fn = getattr(gr, "skip", None)
+    return skip_fn() if callable(skip_fn) else gr.update()
 
 
 def _format_status(manifest: AssetManifest) -> str:
@@ -86,6 +65,8 @@ def build_studio_tab(
             right = build_right_viewer_and_gallery(api_base_url)
 
     components: dict[str, Any] = {**left, **right}
+    visual_sig_state = gr.State(value="")
+    components["visual_sig_state"] = visual_sig_state
 
     form_components = [
         components["asset_name"],
@@ -140,32 +121,27 @@ def build_studio_tab(
         except Exception:
             return tuple(gr.update() for _ in range(10))
 
-    def _resolve_concept_preview(m: AssetManifest) -> Optional[str]:
-        if not m.artifacts.concept_image_png:
-            return None
-        try:
-            return str(controller.resolve_asset_file(m.asset_id, m.artifacts.concept_image_png))
-        except (PermissionError, FileNotFoundError):
-            return None
-
     def on_select_job(asset_id: Optional[str]):
         if not asset_id:
-            return ("尚未選擇任務", render_viewer_iframe("", "baked", api_base_url), [], [], "", None, *no_form_updates)
+            return ("尚未選擇任務", render_viewer_iframe("", "baked", api_base_url), [], [], "", None, "", *no_form_updates)
         try:
             m = controller.get_job(asset_id)
-            gallery, table = _extract_lod_views(controller, m)
-            ver = "rigged" if m.artifacts.rigged_final_glb else ("baked" if m.artifacts.lowpoly_baked_glb else "raw")
+            gallery, table = build_lod_views(controller.resolve_asset_file, m)
+            ver = resolve_viewer_version(m)
+            sig = compute_asset_visual_signature(m)
+            cb = str(int(m.updated_at.timestamp())) if m.updated_at else ""
             return (
                 _format_status(m),
-                render_viewer_iframe(m.asset_id, ver, api_base_url),
+                render_viewer_iframe(m.asset_id, ver, api_base_url, cache_bust=cb),
                 gallery,
                 table,
-                controller.get_logs_text(m.asset_id),
-                _resolve_concept_preview(m),
+                strip_ansi_codes(controller.get_logs_text(m.asset_id)),
+                load_concept_preview_image(controller.resolve_asset_file, m),
+                sig,
                 *extract_form_values_from_manifest(m),
             )
         except Exception as exc:
-            return (f"讀取失敗: {exc}", render_viewer_iframe("", "baked", api_base_url), [], [], "", None, *no_form_updates)
+            return (f"讀取失敗: {exc}", render_viewer_iframe("", "baked", api_base_url), [], [], "", None, "", *no_form_updates)
 
     def on_deepy_plan(cur_name: str, prompt_text: str, seed_val: float):
         if not (prompt_text and prompt_text.strip()):
@@ -231,7 +207,7 @@ def build_studio_tab(
             s1_concept_prompt=s1_concept_prompt,
         )
         if err:
-            return gr.update(), err, gr.update(), f"[Validation] {err}"
+            return gr.update(), err, gr.update(), f"[Validation] {err}", gr.update()
         try:
             category = AssetCategory(cat_str)
             preset = controller.get_preset(category)
@@ -265,10 +241,11 @@ def build_studio_tab(
                 gr.update(choices=choices, value=m.asset_id),
                 _format_status(m),
                 render_viewer_iframe(m.asset_id, "raw", api_base_url),
-                controller.get_logs_text(m.asset_id),
+                strip_ansi_codes(controller.get_logs_text(m.asset_id)),
+                compute_asset_visual_signature(m),
             )
         except Exception as exc:
-            return gr.update(), f"建立任務失敗：{exc}", gr.update(), f"[Error] {exc}"
+            return gr.update(), f"建立任務失敗：{exc}", gr.update(), f"[Error] {exc}", gr.update()
 
     def on_resume(
         asset_id: Optional[str],
@@ -401,6 +378,7 @@ def build_studio_tab(
         components["lod_table"],
         components["log_console"],
         components["s1_concept_preview"],
+        visual_sig_state,
         *form_components,
     ]
     components["job_selector"].change(on_select_job, inputs=[components["job_selector"]], outputs=select_outputs)
@@ -453,6 +431,7 @@ def build_studio_tab(
             components["status_box"],
             components["viewer_html"],
             components["log_console"],
+            visual_sig_state,
         ],
     )
     components["btn_resume"].click(
@@ -485,22 +464,49 @@ def build_studio_tab(
         outputs=[components["status_box"]],
     )
 
-    def on_poll_status(asset_id: Optional[str]):
+    def on_poll_status(asset_id: Optional[str], last_sig: str):
         if not asset_id:
-            return gr.update(), gr.update()
+            return (_gr_skip(),) * 7
         try:
             m = controller.get_job(asset_id)
         except Exception:
-            return gr.update(), gr.update()
-        return _format_status(m), controller.get_logs_text(m.asset_id)
+            return (_gr_skip(),) * 7
+        status_text = _format_status(m)
+        logs_text = strip_ansi_codes(controller.get_logs_text(m.asset_id))
+        cur_sig = compute_asset_visual_signature(m)
+        if cur_sig == (last_sig or ""):
+            return (status_text, logs_text, _gr_skip(), _gr_skip(), _gr_skip(), _gr_skip(), last_sig)
+
+        gallery, table = build_lod_views(controller.resolve_asset_file, m)
+        ver = resolve_viewer_version(m)
+        cb = str(int(m.updated_at.timestamp())) if m.updated_at else ""
+        concept_img = load_concept_preview_image(controller.resolve_asset_file, m)
+        return (
+            status_text,
+            logs_text,
+            concept_img,
+            gallery,
+            table,
+            render_viewer_iframe(m.asset_id, ver, api_base_url, cache_bust=cb),
+            cur_sig,
+        )
 
     poll_timer = gr.Timer(value=2.0, active=True)
     poll_timer.tick(
         on_poll_status,
-        inputs=[components["job_selector"]],
-        outputs=[components["status_box"], components["log_console"]],
+        inputs=[components["job_selector"], visual_sig_state],
+        outputs=[
+            components["status_box"],
+            components["log_console"],
+            components["s1_concept_preview"],
+            components["lod_gallery"],
+            components["lod_table"],
+            components["viewer_html"],
+            visual_sig_state,
+        ],
     )
     components["poll_timer"] = poll_timer
+    components["on_poll_status"] = on_poll_status
 
     return components
 
