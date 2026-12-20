@@ -407,21 +407,48 @@ def build_studio_tab(
         ],
     )
 
+    def on_switch_viewer_version(asset_id: Optional[str], target_ver: str):
+        if not asset_id:
+            return render_viewer_iframe("", target_ver, api_base_url), "請先選擇資產"
+        try:
+            m = controller.get_job(asset_id)
+        except Exception as exc:
+            return _gr_skip(), f"讀取資產失敗：{exc}"
+        cb = str(int(m.updated_at.timestamp())) if m.updated_at else ""
+        if target_ver == "baked" and not m.artifacts.lowpoly_baked_glb:
+            msg = (
+                f"尚無烘焙低模（目前狀態：{m.status.value}），請待 Stage 2 完成後再檢視。"
+                "目前檢視器維持顯示原始高模 (raw)。"
+            )
+            return render_viewer_iframe(m.asset_id, "raw", api_base_url, cache_bust=cb), msg
+        if target_ver == "rigged" and not m.artifacts.rigged_final_glb:
+            fallback_ver = "baked" if m.artifacts.lowpoly_baked_glb else "raw"
+            msg = (
+                f"尚無最終綁定模型（目前狀態：{m.status.value}），請待 Stage 3 完成後再檢視。"
+                f"目前檢視器維持顯示 {fallback_ver}。"
+            )
+            return render_viewer_iframe(m.asset_id, fallback_ver, api_base_url, cache_bust=cb), msg
+        return (
+            render_viewer_iframe(m.asset_id, target_ver, api_base_url, cache_bust=cb),
+            _format_status(m),
+        )
+
     components["btn_ver_raw"].click(
-        lambda aid: render_viewer_iframe(aid or "", "raw", api_base_url),
+        lambda aid: on_switch_viewer_version(aid, "raw"),
         inputs=[components["job_selector"]],
-        outputs=[components["viewer_html"]],
+        outputs=[components["viewer_html"], components["status_box"]],
     )
     components["btn_ver_baked"].click(
-        lambda aid: render_viewer_iframe(aid or "", "baked", api_base_url),
+        lambda aid: on_switch_viewer_version(aid, "baked"),
         inputs=[components["job_selector"]],
-        outputs=[components["viewer_html"]],
+        outputs=[components["viewer_html"], components["status_box"]],
     )
     components["btn_ver_rigged"].click(
-        lambda aid: render_viewer_iframe(aid or "", "rigged", api_base_url),
+        lambda aid: on_switch_viewer_version(aid, "rigged"),
         inputs=[components["job_selector"]],
-        outputs=[components["viewer_html"]],
+        outputs=[components["viewer_html"], components["status_box"]],
     )
+    components["on_switch_viewer_version"] = on_switch_viewer_version
 
     components["btn_create_run"].click(
         on_create_and_run,
@@ -466,25 +493,36 @@ def build_studio_tab(
 
     def on_poll_status(asset_id: Optional[str], last_sig: str):
         if not asset_id:
-            return (_gr_skip(),) * 7
+            return (_gr_skip(),) * 8
         try:
             m = controller.get_job(asset_id)
         except Exception:
-            return (_gr_skip(),) * 7
+            return (_gr_skip(),) * 8
         status_text = _format_status(m)
         logs_text = strip_ansi_codes(controller.get_logs_text(m.asset_id))
         cur_sig = compute_asset_visual_signature(m)
         if cur_sig == (last_sig or ""):
-            return (status_text, logs_text, _gr_skip(), _gr_skip(), _gr_skip(), _gr_skip(), last_sig)
+            return (
+                _gr_skip(),
+                logs_text,
+                _gr_skip(),
+                _gr_skip(),
+                _gr_skip(),
+                _gr_skip(),
+                _gr_skip(),
+                last_sig,
+            )
 
         gallery, table = build_lod_views(controller.resolve_asset_file, m)
         ver = resolve_viewer_version(m)
         cb = str(int(m.updated_at.timestamp())) if m.updated_at else ""
         concept_img = load_concept_preview_image(controller.resolve_asset_file, m)
+        concept_prompt_txt = m.stage1_config.concept_prompt or ""
         return (
             status_text,
             logs_text,
             concept_img,
+            concept_prompt_txt,
             gallery,
             table,
             render_viewer_iframe(m.asset_id, ver, api_base_url, cache_bust=cb),
@@ -499,6 +537,7 @@ def build_studio_tab(
             components["status_box"],
             components["log_console"],
             components["s1_concept_preview"],
+            components["s1_concept_prompt"],
             components["lod_gallery"],
             components["lod_table"],
             components["viewer_html"],

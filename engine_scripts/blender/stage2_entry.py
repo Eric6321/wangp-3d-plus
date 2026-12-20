@@ -5,10 +5,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import threading
+import time
 import traceback
 
 import bpy
+import bmesh
 from mathutils import Vector
 
 
@@ -246,6 +250,328 @@ def _configure_cycles_cpu_only(samples: int = 16) -> str:
     return "CPU"
 
 
+def _count_mesh_tris(obj) -> int:
+    obj.data.calc_loop_triangles()
+    return len(obj.data.loop_triangles)
+
+
+def _decimate_object_to_target(obj, target_tris: int, label: str) -> int:
+    """Apply Blender C++ COLLAPSE decimate to bring a mesh safely under target_tris."""
+    cur_tris = _count_mesh_tris(obj)
+    if cur_tris <= target_tris or cur_tris <= 0:
+        return cur_tris
+    ratio = max(0.02, min(0.98, float(target_tris) / float(cur_tris)))
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    mod = obj.modifiers.new(name=f"Stage2_{label}", type="DECIMATE")
+    mod.decimate_type = "COLLAPSE"
+    mod.ratio = ratio
+    mod.use_collapse_triangulate = True
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    bpy.ops.object.shade_smooth()
+    after_tris = _count_mesh_tris(obj)
+    print(f"[stage2_entry] Decimate ({label}): {cur_tris} -> {after_tris} tris (ratio={ratio:.4f})", flush=True)
+    return after_tris
+
+
+_EXTERNAL_REMESH_TIMEOUT_SEC = 65.0
+
+
+def _kill_child_remesher_processes(parent_pid: int) -> None:
+    """Terminate hung external remesher child processes (e.g. quadwild.exe) of this Blender PID."""
+    if os.name != "nt":
+        return
+    try:
+        ps_cmd = (
+            f"Get-CimInstance Win32_Process | Where-Object {{ $_.ParentProcessId -eq {parent_pid} }} "
+            "| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+        )
+        subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
+def _remesh_uniform_voxel_quads(asset_high, desired_tris: int, budget_limit: int):
+    """Build a watertight uniform-quad mesh via Blender Voxel Remesh + Smooth + Shrinkwrap.
+    Unlike QEM Decimate, uniform quads preserve low-error edges so Godot 4 meshoptimizer
+    generates full multi-level LODs (5-6 levels) that trigger cleanly at 2m/12m/35m.
+    """
+    bbox = [asset_high.matrix_world @ Vector(c) for c in asset_high.bound_box]
+    dims = [
+        max(v.x for v in bbox) - min(v.x for v in bbox),
+        max(v.y for v in bbox) - min(v.y for v in bbox),
+        max(v.z for v in bbox) - min(v.z for v in bbox),
+    ]
+    max_dim = max(max(dims), 0.1)
+
+    lo_vs = max_dim / 120.0
+    hi_vs = max_dim / 12.0
+    vs = max_dim / 36.0
+    best_obj = None
+    best_tris = 0
+
+    for _ in range(6):
+        cand = asset_high.copy()
+        cand.data = asset_high.data.copy()
+        cand.name = "Asset_Voxel_Cand"
+        cand.data.materials.clear()
+        bpy.context.collection.objects.link(cand)
+        bpy.ops.object.select_all(action="DESELECT")
+        cand.select_set(True)
+        bpy.context.view_layer.objects.active = cand
+
+        vmod = cand.modifiers.new(name="Stage2_Voxel", type="REMESH")
+        vmod.mode = "VOXEL"
+        vmod.voxel_size = vs
+        vmod.adaptivity = 0.0
+        bpy.ops.object.modifier_apply(modifier=vmod.name)
+        tris = _count_mesh_tris(cand)
+
+        if 500 <= tris <= budget_limit:
+            if best_obj is None or abs(tris - desired_tris) < abs(best_tris - desired_tris):
+                if best_obj is not None:
+                    bpy.data.objects.remove(best_obj, do_unlink=True)
+                best_obj, best_tris = cand, tris
+            else:
+                bpy.data.objects.remove(cand, do_unlink=True)
+            if 0.72 * desired_tris <= tris <= budget_limit:
+                break
+        else:
+            bpy.data.objects.remove(cand, do_unlink=True)
+
+        if tris > desired_tris:
+            lo_vs = vs
+            vs = 0.5 * (vs + hi_vs)
+        else:
+            hi_vs = vs
+            vs = 0.5 * (lo_vs + vs)
+
+    if best_obj is None:
+        return _run_decimate_fallback(asset_high, max(desired_tris // 2, 500), budget_limit)
+
+    best_obj.name = "Asset_Low"
+    bpy.ops.object.select_all(action="DESELECT")
+    best_obj.select_set(True)
+    bpy.context.view_layer.objects.active = best_obj
+
+    smod = best_obj.modifiers.new(name="Stage2_Smooth", type="SMOOTH")
+    smod.factor = 0.5
+    smod.iterations = 2
+    bpy.ops.object.modifier_apply(modifier=smod.name)
+
+    swmod = best_obj.modifiers.new(name="Stage2_Shrinkwrap", type="SHRINKWRAP")
+    swmod.target = asset_high
+    swmod.wrap_method = "NEAREST_SURFACEPOINT"
+    bpy.ops.object.modifier_apply(modifier=swmod.name)
+
+    bpy.ops.object.shade_smooth()
+    out_tris = _count_mesh_tris(best_obj)
+    out_quads = sum(1 for p in best_obj.data.polygons if len(p.vertices) == 4)
+    print(
+        f"[stage2_entry] Uniform Voxel+Shrinkwrap quads ready: tris={out_tris}, quads={out_quads}, voxel_size={vs:.4f}",
+        flush=True,
+    )
+    return best_obj, out_quads, out_tris
+
+
+def _run_decimate_fallback(asset_high, target_faces: int, budget_limit: int):
+    """Fast, guaranteed non-hanging fallback when external remeshers fail."""
+    asset_low = asset_high.copy()
+    asset_low.data = asset_high.data.copy()
+    asset_low.name = "Asset_Low"
+    asset_low.data.materials.clear()
+    bpy.context.collection.objects.link(asset_low)
+
+    desired_tris = min(max(target_faces * 2, 1000), int(budget_limit * 0.90)) if budget_limit >= 1000 else max(target_faces * 2, 500)
+    out_tris = _decimate_object_to_target(asset_low, desired_tris, "DecimateFallback")
+    out_quads = sum(1 for p in asset_low.data.polygons if len(p.vertices) == 4)
+    return asset_low, out_quads, out_tris
+
+
+def _clean_mesh_for_godot_lod(obj) -> None:
+    """Repair invalid mesh datablocks and weld split vertices so Godot meshoptimizer builds LODs."""
+    obj.data.validate(verbose=False)
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.mesh.remove_doubles(threshold=0.0002)
+    bpy.ops.mesh.delete_loose()
+    bpy.ops.mesh.normals_make_consistent(inside=False)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.object.shade_smooth()
+
+
+def _install_safe_retopology_wrapper(retopo_mod, budget_limit: int, extra_warnings: list[str]) -> None:
+    """Wrap step_b_retopology without modifying lowpoly_remesher:
+    1) Pre-decimate >45k-tri inputs on a proxy copy so external remeshers don't choke on 300k-tri meshes,
+       while keeping the full-resolution Asset_High untouched for Cycles OPTIX baking.
+    2) Watchdog kills hung child remesher processes (e.g. quadwild.exe) after 65s so fallback runs cleanly.
+    3) Supports guaranteed 'decimate' final fallback and post-retopo budget convergence.
+    """
+    orig_step_b = retopo_mod.step_b_retopology
+    max_retopo_input_tris = 45000
+
+    def _wrapped_step_b(asset_high, engine, target_faces):
+        t_step = time.perf_counter()
+        if engine == "decimate":
+            desired_tris = min(max(target_faces * 2, 1000), int(budget_limit * 0.90)) if budget_limit >= 1000 else max(target_faces * 2, 500)
+            print(f"[stage2_entry] Running uniform voxel-quad fallback (desired_tris={desired_tris}, budget={budget_limit})...", flush=True)
+            asset_low, out_quads, out_tris = _remesh_uniform_voxel_quads(asset_high, desired_tris, budget_limit)
+            print(
+                f"[stage2_entry] Uniform fallback finished in {time.perf_counter() - t_step:.1f}s (out_tris={out_tris})",
+                flush=True,
+            )
+            return asset_low, out_quads, out_tris
+
+        high_tris = _count_mesh_tris(asset_high)
+        retopo_source = asset_high
+        proxy_obj = None
+
+        if high_tris > max_retopo_input_tris:
+            print(
+                f"[stage2_entry] High-poly ({high_tris} tris) exceeds {max_retopo_input_tris}; "
+                "building decimated retopo proxy while keeping full Asset_High for baking",
+                flush=True,
+            )
+            proxy_obj = asset_high.copy()
+            proxy_obj.data = asset_high.data.copy()
+            proxy_obj.name = "Asset_Retopo_Proxy"
+            bpy.context.collection.objects.link(proxy_obj)
+            _clean_mesh_for_godot_lod(proxy_obj)
+            _decimate_object_to_target(proxy_obj, max_retopo_input_tris, "PreRetopoProxy")
+            retopo_source = proxy_obj
+
+        done_ev = threading.Event()
+        timed_out = [False]
+        blender_pid = os.getpid()
+
+        def _watchdog() -> None:
+            if not done_ev.wait(timeout=_EXTERNAL_REMESH_TIMEOUT_SEC):
+                timed_out[0] = True
+                print(
+                    f"[stage2_entry] Watchdog: remesher '{engine}' exceeded {_EXTERNAL_REMESH_TIMEOUT_SEC:.0f}s; "
+                    "killing hung child process to trigger fallback",
+                    flush=True,
+                )
+                _kill_child_remesher_processes(blender_pid)
+
+        wd_thread = None
+        if engine in ("requad", "autoremesher"):
+            wd_thread = threading.Thread(target=_watchdog, daemon=True)
+            wd_thread.start()
+
+        try:
+            print(f"[stage2_entry] Running remesher '{engine}' (target_faces={target_faces})...", flush=True)
+            asset_low, out_quads, out_tris = orig_step_b(retopo_source, engine, target_faces)
+            done_ev.set()
+            if timed_out[0]:
+                raise TimeoutError(f"Remesher '{engine}' timed out after {_EXTERNAL_REMESH_TIMEOUT_SEC:.0f}s")
+            print(
+                f"[stage2_entry] Remesher '{engine}' finished in {time.perf_counter() - t_step:.1f}s "
+                f"(out_tris={out_tris}, budget={budget_limit})",
+                flush=True,
+            )
+        finally:
+            done_ev.set()
+            if wd_thread is not None:
+                wd_thread.join(timeout=2.0)
+            if proxy_obj is not None and proxy_obj.name in bpy.data.objects:
+                bpy.data.objects.remove(proxy_obj, do_unlink=True)
+
+        actual_tris = _count_mesh_tris(asset_low)
+        if budget_limit > 0 and actual_tris > budget_limit and budget_limit >= 1000:
+            safe_target = max(500, int(budget_limit * 0.88))
+            bpy.data.objects.remove(asset_low, do_unlink=True)
+            asset_low, out_quads, out_tris = _remesh_uniform_voxel_quads(asset_high, safe_target, budget_limit)
+            extra_warnings.append(
+                f"Post-retopo uniform voxel-quad convergence applied: {actual_tris} -> {out_tris} tris (budget={budget_limit})"
+            )
+
+        _clean_mesh_for_godot_lod(asset_low)
+        out_tris = _count_mesh_tris(asset_low)
+        out_quads = sum(1 for p in asset_low.data.polygons if len(p.vertices) == 4)
+        return asset_low, out_quads, out_tris
+
+    retopo_mod.step_b_retopology = _wrapped_step_b
+
+
+def _measure_uv_split_ratio(obj) -> tuple[int, int, float]:
+    """Return (unique_3d_verts, split_uv_verts, split_ratio) for active UV layer."""
+    mesh = obj.data
+    base_verts = len(mesh.vertices)
+    if base_verts == 0 or not mesh.uv_layers:
+        return base_verts, base_verts, 1.0
+    uv_data = mesh.uv_layers.active.data
+    unique_uv_verts = {
+        (loop.vertex_index, round(float(uv_data[loop.index].uv.x), 3), round(float(uv_data[loop.index].uv.y), 3))
+        for loop in mesh.loops
+    }
+    uv_verts = len(unique_uv_verts)
+    return base_verts, uv_verts, float(uv_verts) / float(base_verts)
+
+
+def _install_lod_friendly_uv_wrapper(retopo_mod, extra_warnings: list[str]) -> None:
+    """Prevent hard-surface Smart UV fragmentation (>1.65x UV vertex splits) that blocks Godot meshoptimizer LODs."""
+    orig_step_c = retopo_mod.step_c_smart_uv
+
+    def _wrapped_step_c(asset_low) -> None:
+        orig_step_c(asset_low)
+        base_v, uv_v, ratio = _measure_uv_split_ratio(asset_low)
+        print(
+            f"[stage2_entry] Step C UV check: base_verts={base_v}, uv_verts={uv_v}, split_ratio={ratio:.2f}",
+            flush=True,
+        )
+        if ratio <= 1.65:
+            return
+
+        # Re-unwrap with clean 4-quadrant spatial seams (X-mid & Z-mid) so hard-surface meshes
+        # get contiguous non-overlapping UV islands with low split_ratio (~1.1-1.3) for Godot LODs.
+        bpy.ops.object.select_all(action="DESELECT")
+        asset_low.select_set(True)
+        bpy.context.view_layer.objects.active = asset_low
+        bpy.ops.object.mode_set(mode="EDIT")
+        bm = bmesh.from_edit_mesh(asset_low.data)
+        bm.faces.ensure_lookup_table()
+        centers = [f.calc_center_median() for f in bm.faces]
+        if centers:
+            x_mid = 0.5 * (min(c.x for c in centers) + max(c.x for c in centers))
+            z_mid = 0.5 * (min(c.z for c in centers) + max(c.z for c in centers))
+            f_grp = {
+                f.index: ((1 if c.x >= x_mid else 0) + (2 if c.z >= z_mid else 0))
+                for f, c in zip(bm.faces, centers)
+            }
+            for e in bm.edges:
+                e.seam = (
+                    len(e.link_faces) == 2
+                    and f_grp[e.link_faces[0].index] != f_grp[e.link_faces[1].index]
+                )
+            bmesh.update_edit_mesh(asset_low.data)
+        bpy.ops.mesh.select_all(action="SELECT")
+        bpy.ops.uv.unwrap(method="CONFORMAL", margin=0.006)
+        bpy.ops.uv.pack_islands(margin=0.006)
+        bpy.ops.object.mode_set(mode="OBJECT")
+
+        _, uv_v2, ratio2 = _measure_uv_split_ratio(asset_low)
+        print(
+            f"[stage2_entry] LOD-friendly UV (4-quadrant spatial seams): uv_verts={uv_v2}, split_ratio={ratio2:.2f}",
+            flush=True,
+        )
+        extra_warnings.append(
+            f"LOD-friendly UV unwrap applied (split_ratio {ratio:.2f} -> {ratio2:.2f}) for Godot meshoptimizer"
+        )
+
+    retopo_mod.step_c_smart_uv = _wrapped_step_c
+
+
 def main() -> None:
     args = _parse_args()
     job_path = Path(args.job_json)
@@ -277,6 +603,8 @@ def main() -> None:
         e_norm = str(eng).lower()
         if e_norm not in engine_candidates:
             engine_candidates.append(e_norm)
+    if "decimate" not in engine_candidates:
+        engine_candidates.append("decimate")
 
     if not use_optix:
         retopo_bake_pipeline.configure_cycles_gpu = _configure_cycles_cpu_only
@@ -289,6 +617,8 @@ def main() -> None:
 
     extrusion_val = 0.0 if auto_extrusion else 0.015
     effective_raw_glb, extra_warnings, temp_prebake_glb = _prepare_bake_safe_input(raw_glb, report_json.parent)
+    _install_safe_retopology_wrapper(retopo_bake_pipeline, budget_limit, extra_warnings)
+    _install_lod_friendly_uv_wrapper(retopo_bake_pipeline, extra_warnings)
 
     print(
         f"[stage2_entry] Starting retopo_bake_pipeline: engines={engine_candidates}, "

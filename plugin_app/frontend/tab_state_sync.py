@@ -51,6 +51,7 @@ def compute_asset_visual_signature(manifest: AssetManifest) -> str:
         manifest.asset_id,
         manifest.status.value,
         updated_iso,
+        manifest.stage1_config.concept_prompt or "",
         art.concept_image_png or "",
         art.raw_highpoly_glb or "",
         art.lowpoly_baked_glb or "",

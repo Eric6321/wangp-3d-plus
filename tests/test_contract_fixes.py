@@ -342,6 +342,7 @@ class TestUiAutoRefreshAndAnsiStrip:
 
         m.status = JobStatus.VERIFIED
         m.last_valid_status = JobStatus.VERIFIED
+        m.stage1_config.concept_prompt = "isolated white background civic ek9"
         m.artifacts.concept_image_png = f"01_raw/{m.slug}_concept.png"
         m.artifacts.lowpoly_baked_glb = f"02_baked/{m.slug}_baked.glb"
         m.reports.gate3_godot_lod = GodotLodReport(
@@ -361,12 +362,16 @@ class TestUiAutoRefreshAndAnsiStrip:
         with gr.Blocks():
             comps = build_studio_tab(ctrl, api_base_url="/studio_3d")
         poll_fn = comps["on_poll_status"]
+        switch_fn = comps["on_switch_viewer_version"]
 
-        # First tick with empty signature -> updates all visual artifacts
-        status_txt, log_txt, concept_img, gallery, table, viewer_html, new_sig = poll_fn(m.asset_id, "")
+        # First tick with empty signature -> updates all visual artifacts + concept_prompt
+        status_txt, log_txt, concept_img, concept_prompt_txt, gallery, table, viewer_html, new_sig = poll_fn(
+            m.asset_id, ""
+        )
         assert "VERIFIED" in status_txt
         assert "\x1b[" not in log_txt and "[ DONE ] reimport" in log_txt
         assert isinstance(concept_img, Image.Image) and concept_img.size == (64, 64)
+        assert concept_prompt_txt == "isolated white background civic ek9"
         assert len(gallery) == 6
         assert all(isinstance(im, Image.Image) and isinstance(cap, str) for im, cap in gallery)
         assert table == [
@@ -376,14 +381,20 @@ class TestUiAutoRefreshAndAnsiStrip:
         ]
         assert "version=baked" in viewer_html and new_sig != ""
 
-        # Second tick with same signature -> visual widgets return gr.skip() (no flicker!)
+        # Second tick with same signature -> status_box & visual widgets return gr.skip() (preserves user alerts & no flicker!)
         skip_sentinel = getattr(gr, "skip", gr.update)()
-        s2, l2, c2, g2, t2, v2, sig2 = poll_fn(m.asset_id, new_sig)
-        assert "VERIFIED" in s2 and "[ DONE ] reimport" in l2
+        s2, l2, c2, cp2, g2, t2, v2, sig2 = poll_fn(m.asset_id, new_sig)
+        assert s2 == skip_sentinel and "[ DONE ] reimport" in l2
         assert c2 == skip_sentinel
+        assert cp2 == skip_sentinel
         assert g2 == skip_sentinel
         assert t2 == skip_sentinel
         assert v2 == skip_sentinel
         assert sig2 == new_sig
+
+        # Guard when rigged_final_glb does not exist -> explicit Chinese message, never silent lie
+        iframe_guard, guard_msg = switch_fn(m.asset_id, "rigged")
+        assert "尚無最終綁定模型" in guard_msg
+        assert "version=baked" in iframe_guard
 
 
