@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>WanGP 3D Asset Viewer</title>
+  <link rel="stylesheet" href="/studio/static/viewer.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="viewer-shell">
+    <header class="toolbar">
+      <div class="btn-group" aria-label="Model Version">
+        <button data-version="raw">原始高模</button>
+        <button data-version="baked" class="active">烘焙低模</button>
+        <button data-version="rigged">最終綁定版</button>
+      </div>
+      <div class="btn-group" aria-label="Render Channel">
+        <button data-mode="pbr" class="active">PBR</button>
+        <button data-mode="wireframe">Wireframe</button>
+        <button data-mode="albedo">Albedo</button>
+        <button data-mode="normal">Normal</button>
+        <button data-mode="roughness">Roughness</button>
+      </div>
+      <label class="toolbar-control">
+        <input id="toggle-skeleton" type="checkbox" />
+        顯示骨架
+      </label>
+      <label class="toolbar-control">
+        環境光旋轉
+        <input id="env-rotation" type="range" min="0" max="360" value="0" />
+      </label>
+    </header>
+
+    <main class="stage-area">
+      <div id="status-banner" class="hidden"></div>
+      <div id="canvas-host"></div>
+      <aside class="hud-panel">
+        <section>
+          <h3>幾何統計</h3>
+          <div class="metric-row"><span>頂點數</span><strong id="hud-verts">0</strong></div>
+          <div class="metric-row"><span>三角面</span><strong id="hud-tris">0</strong></div>
+          <div class="metric-row"><span>骨骼數</span><strong id="hud-bones">0</strong></div>
+          <div class="metric-row"><span>尺寸</span><strong id="hud-bbox">0 x 0 x 0 m</strong></div>
+        </section>
+
+        <section class="bone-controls">
+          <h3>骨架關節試測</h3>
+          <select id="bone-select"></select>
+          <label>X 旋轉 <input id="bone-rot-x" type="range" min="-180" max="180" value="0" /></label>
+          <label>Y 旋轉 <input id="bone-rot-y" type="range" min="-180" max="180" value="0" /></label>
+          <label>Z 旋轉 <input id="bone-rot-z" type="range" min="-180" max="180" value="0" /></label>
+          <button id="btn-reset-bones" type="button">重置全部關節</button>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/studio/static/asset_viewer_bridge.js"></script>
+</body>
+</html>

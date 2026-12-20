@@ -15,8 +15,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ui = [
+    "gradio>=4.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "httpx>=0.27",
+]
 dev = [
     "pytest>=8.0",
+    "httpx>=0.27",
 ]
 
 [tool.setuptools.packages.find]
@@ -30,4 +37,5 @@ markers = [
     "real_blender: Real Blender 4.2.1 LTS + OPTIX end-to-end verification tests",
     "real_unirig: Real UniRig Python 3.11 CUDA venv end-to-end verification tests",
     "real_godot: Real Godot 4.7.2 two-pass LOD sandbox end-to-end verification tests",
+    "real_ui: Real local FastAPI + Gradio live server end-to-end verification tests",
 ]
